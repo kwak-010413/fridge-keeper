@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, scoreRecipe, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
 
 const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
 const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
@@ -27,6 +28,7 @@ test("DOM IDs are unique and statically referenced IDs exist", () => {
   for (const match of js.matchAll(/\$\("#([a-zA-Z][\w-]*)"\)/g)) {
     assert.ok(declared.has(match[1]), `Missing DOM target: #${match[1]}`);
   }
+  for (const id of ["ingredient-name", "ingredient-purchase", "ingredient-expiry", "ingredient-duplicate-modal", "reset-sample-data", "clear-all-data"]) assert.ok(declared.has(id), `Missing required control #${id}`);
 });
 
 test("AI key is only read by the server", () => {
@@ -34,16 +36,17 @@ test("AI key is only read by the server", () => {
   assert.ok(server.includes('app.post("/api/recommend"'));
   assert.ok(!js.includes("OPENAI_API_KEY"));
   assert.ok(js.includes('fetch("/api/recommend"'));
+  assert.match(server, /actuallyFeasible/);
 });
 
 test("recipe recommendations account for expiry, availability, and real inventory", () => {
-  for (const token of ["inventorySnapshot", "urgentCoverage", "expiredMatches", "feasible", "daysUntilExpiry", "expiringIngredients"]) {
+  for (const token of ["inventorySnapshot", "feasible", "daysUntilExpiry", "calculateRecommendations", "isValidDate"]) {
     assert.ok(js.includes(token), `Missing inventory-aware recommendation rule: ${token}`);
   }
   assert.match(js, /활용 재료/);
   assert.match(js, /추가로 필요한 재료/);
   assert.match(js, /만드는 순서/);
-  assert.match(server, /candidate\.feasible === true/);
+  assert.match(server, /actuallyFeasible/);
 });
 
 test("recipe images have a local illustration fallback", () => {
@@ -51,7 +54,92 @@ test("recipe images have a local illustration fallback", () => {
   assert.match(js, /recipe-illustration/);
 });
 
-test("responsive layout and mobile navigation exist", () => {
+test("responsive layout and mobile navigation keep all cards visible", () => {
   assert.match(css, /@media\s*\(max-width:\s*760px\)/);
   assert.match(html, /class="mobile-nav"/);
+  assert.doesNotMatch(css, /recipe-card:last-child:nth-child\(odd\)\s*\{\s*display:\s*none/);
+});
+
+test("v1 state migrates without losing purchases and does not duplicate migration", () => {
+  const v1 = { version: 1, ingredients: [{ id: "a", name: "두부", category: "가공식품", quantity: "1모", purchaseDate: "2026-12-01", price: 1800 }], shopping: [], waste: [], settings: { time: "30" } };
+  const migrated = migrateState(v1, { style: "자유식", time: "any", diet: "일반식", difficulty: "간단" });
+  assert.equal(migrated.version, 2);
+  assert.equal(migrated.purchases.length, 1);
+  assert.equal(migrated.settings.time, "any");
+  assert.equal(migrateState(migrated, {}).purchases.length, 1);
+});
+
+test("v1 legacy default cooking time migrates to unrestricted time", () => {
+  const v1 = { version: 1, ingredients: [], shopping: [], waste: [], settings: { style: "자유식", time: "30", diet: "일반식", difficulty: "간단" } };
+  assert.equal(migrateState(v1, { style: "자유식", time: "any", diet: "일반식", difficulty: "간단" }).settings.time, "any");
+});
+
+test("v1 disposed item history reconstructs its purchase event", () => {
+  const v1 = { version: 1, ingredients: [], shopping: [], waste: [{ id: "w", ingredientId: "gone", name: "우유", category: "유제품", date: "2026-12-04", price: 3000, reason: "소비기한 경과" }] };
+  const migrated = migrateState(v1, {});
+  assert.equal(migrated.purchases.length, 1);
+  assert.equal(migrated.purchases[0].purchaseDate, "2026-12-04");
+});
+
+test("ingredient aliases and usable lots choose the earliest unexpired lot", () => {
+  assert.equal(normalizeIngredientName(" 계란 "), normalizeIngredientName("달걀"));
+  const lots = getUsableInventory([
+    { id: "old", name: "계란", expiryDate: "2026-12-01" },
+    { id: "fresh", name: "달걀", expiryDate: "2026-12-10" },
+  ], "2026-12-05");
+  assert.equal(lots.length, 1);
+  assert.equal(lots[0].id, "fresh");
+  assert.equal(upcomingIngredients([{ id: "expired", expiryDate: "2026-12-01" }, { id: "near", expiryDate: "2026-12-06" }], "2026-12-05")[0].id, "near");
+});
+
+test("duplicate detection compares aliases but excludes the edited lot", () => {
+  const existing = [{ id: "a", name: "계란" }];
+  assert.equal(isDuplicateIngredient(existing, { name: "달걀" })?.id, "a");
+  assert.equal(isDuplicateIngredient(existing, { name: "달걀" }, "a"), null);
+});
+
+test("date validation rejects impossible calendar days", () => {
+  assert.equal(isValidDate("2026-02-29"), false);
+  assert.equal(isValidDate("2028-02-29"), true);
+});
+
+test("recipe settings are strict filters while matches and missing items stay explicit", () => {
+  const catalog = [
+    { id: "fit", name: "조건 일치", style: "한식", minutes: 12, difficulty: "간단", diet: "고단백식", ingredients: ["계란", "두부"], optional: [] },
+    { id: "wrong-style", name: "종류 불일치", style: "양식", minutes: 12, difficulty: "간단", diet: "고단백식", ingredients: ["계란"], optional: [] },
+    { id: "too-long", name: "시간 초과", style: "한식", minutes: 25, difficulty: "간단", diet: "고단백식", ingredients: ["계란"], optional: [] },
+  ];
+  const results = calculateRecommendations(catalog, [{ name: "달걀", expiryDate: "2026-12-06" }], { style: "한식", time: "20", diet: "고단백식", difficulty: "간단" }, "2026-12-05");
+  assert.deepEqual(results.map((item) => item.recipe.id), ["fit"]);
+  assert.deepEqual(results[0].matching, ["계란"]);
+  assert.deepEqual(results[0].missing, ["두부"]);
+  assert.equal(results[0].urgentItems[0].name, "달걀");
+});
+
+test("purchase history remains separate from waste totals", () => {
+  const purchases = [{ purchaseDate: "2026-12-01", price: 1800 }];
+  const waste = [{ date: "2026-12-04", price: 1800 }];
+  assert.equal(sumPurchasesByMonth(purchases, "2026-12"), 1800);
+  assert.equal(sumWasteByMonth(waste, "2026-12"), 1800);
+  assert.match(expenseRatioLabel(10000, 1800), /18%/);
+});
+
+test("sample reset, clear action, quick entry, and ledger summary targets exist", () => {
+  for (const id of ["reset-sample-data", "clear-all-data", "ingredient-duplicate-modal"]) assert.ok(html.includes(id));
+  assert.ok(js.includes("ledger-summary"));
+  for (const id of ["quick-ingredient-row", "purchase-shortcut-row", "expiry-shortcut-row"]) assert.ok(js.includes(id));
+  for (const ingredient of ["두부", "계란", "양파", "대파", "우유"]) assert.ok(js.includes(`name: "${ingredient}"`) || html.includes(`data-quick-ingredient="${ingredient}"`));
+});
+
+test("single recipe scoring preserves a visible non-matching candidate", () => {
+  const recipe = { id: "candidate", ingredients: ["버섯"], optional: [], style: "한식", minutes: 10, diet: "일반식", difficulty: "간단" };
+  const result = scoreRecipe(recipe, { style: "한식", time: "any", diet: "일반식", difficulty: "간단" }, [], "2026-12-05");
+  assert.equal(result.recipe.id, "candidate");
+  assert.deepEqual(result.missing, ["버섯"]);
+});
+
+test("server validates recommendation settings and candidate inventory", () => {
+  assert.match(server, /Invalid recipe settings/);
+  assert.match(server, /candidate\.ingredients\.every/);
+  assert.match(server, /AbortController/);
 });

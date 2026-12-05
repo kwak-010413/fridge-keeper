@@ -1,5 +1,8 @@
+import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, scoreRecipe as scoreRecipeDomain, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
+
 (() => {
   "use strict";
+  const domain = { calculateRecommendations, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, scoreRecipeDomain, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients };
 
   const STORAGE_KEY = "fridge-keeper.v1";
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -27,29 +30,32 @@
     return date ? `${date.getMonth() + 1}월 ${date.getDate()}일` : "날짜 없음";
   };
   const categoryEmoji = { 채소: "🥬", 과일: "🍓", 육류: "🥩", 해산물: "🦐", 유제품: "🥛", 가공식품: "🥫", 기타: "🛒" };
+  const categoryByQuickName = { 두부: "가공식품", 계란: "기타", 양파: "채소", 대파: "채소", 우유: "유제품" };
 
   function sampleIngredients() {
     return [
-      { id: "sample-1", name: "시금치", category: "채소", quantity: "1단", purchaseDate: isoDate(-2), expiryDate: isoDate(1), storage: "냉장", price: 2800, sample: true },
-      { id: "sample-2", name: "달걀", category: "유제품", quantity: "6개", purchaseDate: isoDate(-5), expiryDate: isoDate(3), storage: "냉장", price: 4200, sample: true },
+      { id: "sample-1", name: "시금치", category: "채소", quantity: "1단", purchaseDate: isoDate(-4), expiryDate: isoDate(1), storage: "냉장", price: 2800, sample: true },
+      { id: "sample-2", name: "달걀", category: "기타", quantity: "10개", purchaseDate: isoDate(-8), expiryDate: isoDate(12), storage: "냉장", price: 5200, sample: true },
       { id: "sample-3", name: "양송이버섯", category: "채소", quantity: "1팩", purchaseDate: isoDate(-3), expiryDate: isoDate(2), storage: "냉장", price: 3500, sample: true },
-      { id: "sample-4", name: "두부", category: "가공식품", quantity: "1모", purchaseDate: isoDate(-1), expiryDate: isoDate(5), storage: "냉장", price: 1800, sample: true },
-      { id: "sample-5", name: "방울토마토", category: "채소", quantity: "1팩", purchaseDate: isoDate(-3), expiryDate: isoDate(4), storage: "냉장", price: 4900, sample: true },
+      { id: "sample-4", name: "두부", category: "가공식품", quantity: "1모", purchaseDate: isoDate(-1), expiryDate: isoDate(3), storage: "냉장", price: 1800, sample: true },
+      { id: "sample-5", name: "방울토마토", category: "채소", quantity: "1팩", purchaseDate: isoDate(-5), expiryDate: isoDate(4), storage: "냉장", price: 4900, sample: true },
       { id: "sample-6", name: "우유", category: "유제품", quantity: "900ml", purchaseDate: isoDate(-2), expiryDate: isoDate(6), storage: "냉장", price: 3100, sample: true },
-      { id: "sample-7", name: "닭가슴살", category: "육류", quantity: "2팩", purchaseDate: isoDate(-6), expiryDate: isoDate(9), storage: "냉동", price: 7900, sample: true },
-      { id: "sample-8", name: "바나나", category: "과일", quantity: "3개", purchaseDate: isoDate(-4), expiryDate: isoDate(-1), storage: "실온", price: 2500, sample: true },
-      { id: "sample-9", name: "김치", category: "가공식품", quantity: "1통", purchaseDate: isoDate(-14), expiryDate: isoDate(28), storage: "냉장", price: 8500, sample: true },
+      { id: "sample-7", name: "닭가슴살", category: "육류", quantity: "2팩", purchaseDate: isoDate(-10), expiryDate: isoDate(20), storage: "냉동", price: 7900, sample: true },
+      { id: "sample-8", name: "양파", category: "채소", quantity: "3개", purchaseDate: isoDate(-6), expiryDate: isoDate(14), storage: "실온", price: 2400, sample: true },
+      { id: "sample-9", name: "대파", category: "채소", quantity: "1단", purchaseDate: isoDate(-2), expiryDate: isoDate(5), storage: "냉장", price: 1800, sample: true },
+      { id: "sample-10", name: "김치", category: "가공식품", quantity: "1통", purchaseDate: isoDate(-14), expiryDate: isoDate(28), storage: "냉장", price: 8500, sample: true },
     ];
   }
 
-  const defaultState = () => ({ version: 1, ingredients: sampleIngredients(), shopping: [], waste: [], settings: { style: "자유식", time: "30", diet: "일반식", difficulty: "간단" } });
+  const defaultState = () => ({ version: 2, ingredients: sampleIngredients(), shopping: [], waste: [], purchases: sampleIngredients().map((item) => ({ id: `purchase-${item.id}`, ingredientId: item.id, name: item.name, category: item.category, quantity: item.quantity, purchaseDate: item.purchaseDate, price: item.price })), settings: { style: "자유식", time: "any", diet: "일반식", difficulty: "간단" } });
 
   const localRepository = {
     load() {
       try {
         const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
-        if (saved?.version === 1 && Array.isArray(saved.ingredients) && Array.isArray(saved.shopping) && Array.isArray(saved.waste)) {
-          return { ...defaultState(), ...saved, settings: { ...defaultState().settings, ...saved.settings } };
+        const migrated = domain.migrateState(saved, defaultState().settings);
+        if (migrated) {
+          return { ...defaultState(), ...migrated };
         }
       } catch (error) {
         console.warn("Fridge Keeper local data could not be read.", error);
@@ -88,13 +94,15 @@
     { id: "spinach-tomato-omelet", name: "시금치 토마토 오믈렛", emoji: "🍳", style: "양식", minutes: 15, difficulty: "간단", diet: "고단백식", ingredients: ["시금치", "방울토마토", "달걀"], optional: ["우유", "소금", "후추"], steps: ["시금치는 씻어 자르고 방울토마토는 반으로 잘라요.", "달걀에 우유와 소금을 넣어 풀어요.", "팬에서 시금치와 토마토를 가볍게 볶고 달걀물을 부어요.", "약불에서 뚜껑을 덮어 익힌 뒤 반으로 접어요."], match: ["시금치", "방울토마토", "달걀"] },
     { id: "banana-yogurt-bowl", name: "바나나 요거트 볼", emoji: "🥣", style: "자유식", minutes: 5, difficulty: "간단", diet: "다이어트식", ingredients: ["바나나", "우유"], optional: ["플레인 요거트", "견과류", "꿀"], steps: ["바나나를 먹기 좋은 크기로 썰어요.", "그릇에 플레인 요거트를 담아요.", "바나나를 올리고 견과류나 꿀을 곁들여요.", "차갑게 바로 즐겨요."], match: ["바나나", "우유"] },
     { id: "tomato-mushroom-saute", name: "토마토 양송이 따뜻한 샐러드", emoji: "🍅", style: "양식", minutes: 12, difficulty: "간단", diet: "다이어트식", ingredients: ["방울토마토", "양송이버섯"], optional: ["올리브유", "마늘", "소금"], steps: ["양송이버섯은 도톰하게 썰고 방울토마토는 반으로 잘라요.", "팬에 올리브유와 마늘을 넣고 향을 내요.", "버섯을 먼저 볶다가 토마토를 넣고 껍질이 살짝 주름질 때까지 익혀요.", "소금과 후추로 간하고 따뜻하게 담아내요."], match: ["방울토마토", "양송이버섯"] },
+      { id: "dubu-scallion-bowl", name: "대파 두부 간장 덮밥", emoji: "🍚", style: "한식", minutes: 15, difficulty: "간단", diet: "일반식", ingredients: ["두부", "대파"], optional: ["밥", "간장", "참기름"], steps: ["두부는 물기를 빼고 한입 크기로 썰어요.", "대파를 송송 썰어 기름에 볶아 향을 내요.", "두부를 넣고 간장으로 간해 노릇하게 익혀요.", "밥 위에 올리고 참기름을 둘러 마무리해요."], match: ["두부", "대파"] },
+      { id: "onion-egg-stir-fry", name: "양파 달걀 볶음", emoji: "🍳", style: "중식", minutes: 12, difficulty: "간단", diet: "고단백식", ingredients: ["양파", "달걀"], optional: ["간장", "후추", "식용유"], steps: ["양파를 얇게 썰고 달걀을 풀어요.", "팬에 양파를 넣고 투명해질 때까지 볶아요.", "달걀물을 부어 부드럽게 익히며 섞어요.", "간장과 후추로 간을 맞춰 담아요."], match: ["양파", "달걀"] },
   ];
 
   function persist() {
     try {
       localRepository.save(state);
     } catch (error) {
-      toast("저장 공간에 여유가 없어 변경사항을 저장하지 못했어요.");
+      showToast("저장 공간에 여유가 없어 변경사항을 저장하지 못했어요.");
       console.warn("Fridge Keeper could not save local data.", error);
     }
   }
@@ -118,8 +126,14 @@
     return { days, status: "safe", label: `${days}일 여유`, short: `${days}일 남음` };
   }
 
-  const sortedIngredients = () => [...state.ingredients].sort((left, right) => expiryInfo(left).days - expiryInfo(right).days);
-  const expiringIngredients = () => sortedIngredients().filter((item) => expiryInfo(item).days <= 7);
+  const sortedIngredients = () => [...state.ingredients].sort((left, right) => {
+    const leftDays = expiryInfo(left).days;
+    const rightDays = expiryInfo(right).days;
+    const leftPriority = leftDays < 0 ? Number.POSITIVE_INFINITY : leftDays;
+    const rightPriority = rightDays < 0 ? Number.POSITIVE_INFINITY : rightDays;
+    return leftPriority - rightPriority || leftDays - rightDays;
+  });
+  const expiringIngredients = () => domain.upcomingIngredients(state.ingredients, localDate(today));
   const ingredientEmoji = (item) => categoryEmoji[item.category] || "🛒";
 
   function activeMonth() {
@@ -127,84 +141,35 @@
   }
 
   function monthSpend(month) {
-    return state.ingredients.filter((item) => item.purchaseDate?.startsWith(month)).reduce((sum, item) => sum + (Number(item.price) || 0), 0);
+    return domain.sumPurchasesByMonth(state.purchases, month);
   }
 
   function monthWaste(month) {
-    return state.waste.filter((item) => item.date?.startsWith(month)).reduce((sum, item) => sum + (Number(item.price) || 0), 0);
+    return domain.sumWasteByMonth(state.waste, month);
   }
 
   function inventorySnapshot() {
-    const byName = new Map();
-    for (const item of state.ingredients) {
-      const key = item.name.trim().toLocaleLowerCase("ko-KR");
-      if (!key) continue;
-      const current = byName.get(key);
-      if (!current || expiryInfo(item).days < expiryInfo(current).days) byName.set(key, item);
-    }
-    return [...byName.values()];
+    return domain.getUsableInventory(state.ingredients, localDate(today));
   }
 
   function scoreRecipe(recipe, settings, inventory) {
-    const matching = recipe.ingredients.filter((name) => inventory.some((item) => item.name.trim().toLocaleLowerCase("ko-KR") === name.toLocaleLowerCase("ko-KR")));
-    const missing = recipe.ingredients.filter((name) => !matching.includes(name));
-    const itemByName = new Map(inventory.map((item) => [item.name.trim().toLocaleLowerCase("ko-KR"), item]));
-    const urgentItems = matching
-      .map((name) => itemByName.get(name.toLocaleLowerCase("ko-KR")))
-      .filter((item) => item && expiryInfo(item).days >= 0 && expiryInfo(item).days <= 7)
-      .sort((left, right) => expiryInfo(left).days - expiryInfo(right).days);
-    const directMatch = matching.length / Math.max(recipe.ingredients.length, 1);
-    const urgentCoverage = urgentItems.length / Math.max(inventory.filter((item) => expiryInfo(item).days >= 0 && expiryInfo(item).days <= 7).length, 1);
-    const expiredMatches = matching.filter((name) => {
-      const item = itemByName.get(name.toLocaleLowerCase("ko-KR"));
-      return item && expiryInfo(item).days < 0;
-    });
-    const settingsFit = (settings.style === "자유식" || recipe.style === settings.style ? 0.06 : 0)
-      + (recipe.diet === settings.diet ? 0.03 : 0)
-      + (settings.difficulty === "일반" || recipe.difficulty === "간단" ? 0.02 : 0)
-      + (recipe.minutes <= Number(settings.time) ? 0.02 : 0);
-    const feasible = matching.length === recipe.ingredients.length && expiredMatches.length === 0 && recipe.minutes <= Number(settings.time);
-    const score = expiredMatches.length ? -1 : urgentCoverage * 55 + directMatch * 30 - missing.length * 8 + settingsFit * 100;
-    return {
-      recipe,
-      matching,
-      missing,
-      optionalMissing: recipe.optional.filter((name) => !inventory.some((item) => item.name.trim().toLocaleLowerCase("ko-KR") === name.toLocaleLowerCase("ko-KR"))),
-      urgentItems,
-      expiredMatches,
-      feasible,
-      score,
-    };
+    return domain.scoreRecipeDomain(recipe, settings, inventory, localDate(today));
   }
 
   function getRecommendations() {
-    const inventory = inventorySnapshot();
-    const settings = state.settings;
-    const scored = catalog.map((recipe) => scoreRecipe(recipe, settings, inventory));
-    const feasible = scored.filter((item) => item.feasible && (settings.style === "자유식" || item.recipe.style === settings.style));
-    const usable = feasible.length ? feasible : scored.filter((item) => item.matching.length > 0 && item.expiredMatches.length === 0);
-    const ordered = usable.sort((left, right) => right.score - left.score || left.recipe.minutes - right.recipe.minutes);
-    if (!ordered.length) return [];
-    const best = ordered[0];
-    if (!best.urgentItems.length) return ordered.slice(0, 3);
-    const covers = new Set(best.urgentItems.map((item) => item.name.toLocaleLowerCase("ko-KR")));
-    const essential = ordered.filter((item) => item.urgentItems.some((ingredient) => covers.has(ingredient.name.toLocaleLowerCase("ko-KR"))));
-    const results = [];
-    for (const candidate of [...essential, ...ordered]) {
-      if (!results.some((item) => item.recipe.id === candidate.recipe.id)) results.push(candidate);
-      if (results.length === 3) break;
-    }
-    return results;
+    return domain.calculateRecommendations(catalog, state.ingredients, state.settings, localDate(today));
   }
 
   function reasonForRecipe(result) {
     if (result.urgentItems.length) {
       const earliest = result.urgentItems[0];
       const info = expiryInfo(earliest);
-      const label = info.days === 0 ? "오늘까지" : `소비기한 ${info.days}일 전`;
-      return `${earliest.name}이(가) ${label}라 먼저 활용해요. 보유 재료 ${result.matching.length}가지를 쓰고 추가 재료를 최소화했어요.`;
+      const label = info.days === 0 ? "오늘까지" : `소비기한 ${info.days}일 이내`;
+      const used = result.matching.join(", ");
+      const shortage = result.missing.length ? `필수 재료 ${result.missing.join(", ")}는 추가로 필요해요.` : "필수 재료를 모두 보유하고 있어요.";
+      return `${earliest.name}이(가) ${label}라 먼저 활용해요. ${used} ${result.matching.length}가지를 쓰고, ${shortage}`;
     }
-    if (result.matching.length) return `냉장고 재료 ${result.matching.length}가지를 활용해요${result.missing.length ? ` · 추가 재료 ${result.missing.length}가지` : " · 추가 장보기 없이 만들 수 있어요"}.`;
+    if (result.matching.length) return `냉장고의 ${result.matching.join(", ")} ${result.matching.length}가지를 활용해요${result.missing.length ? ` · ${result.missing.join(", ")} 재료가 더 필요해요` : " · 필수 재료를 모두 보유했어요"}.`;
     return "등록한 재료가 메뉴 후보에 없어 재료를 더 등록하면 추천이 달라져요.";
   }
 
@@ -230,11 +195,14 @@
     const empty = state.ingredients.length === 0;
     const message = empty
       ? `<div class="recipe-empty-state"><span>🥬</span><b>냉장고 재료부터 등록해 주세요</b><small>재료와 소비기한을 추가하면 활용 가능한 메뉴를 골라드려요.</small><button class="primary-button small" data-action="add-ingredient">식재료 등록</button></div>`
-      : `<div class="recipe-empty-state"><span>🍽️</span><b>현재 재료와 조건에 맞는 메뉴를 찾지 못했어요</b><small>요리 조건을 바꾸거나 새로운 메뉴를 더 등록해 주세요.</small></div>`;
+      : `<div class="recipe-empty-state"><span>🍽️</span><b>선택한 조건과 재고에 맞는 메뉴가 없어요</b><small>요리 종류, 시간, 식단 목표, 난이도를 바꾸거나 재료를 더 등록해 주세요. 만료 재료는 추천 재고에서 제외했어요.</small></div>`;
     $("#home-recipes").innerHTML = results.length ? markup : message;
     $("#all-recipes").innerHTML = results.length ? markup : message;
+    if (!$("#ai-status-text").textContent.startsWith("AI 후보 순위 보정")) {
+      $("#ai-status-text").textContent = "로컬 규칙 기반 추천";
+    }
     $("#recipe-result-count").textContent = `현재 재료로 추천 ${results.length}개`;
-    $("#recommendation-basis").textContent = `냉장고 ${state.ingredients.length}종 · 소비기한 임박 재료 ${inventorySnapshot().filter((item) => expiryInfo(item).days >= 0 && expiryInfo(item).days <= 7).length}종 분석`;
+    $("#recommendation-basis").textContent = `냉장고 ${state.ingredients.length}종 · 소비기한 임박 재료 ${inventorySnapshot().filter((item) => expiryInfo(item).days >= 0 && expiryInfo(item).days <= 7).length}종 분석 · 식단 조건 적용`;
   }
 
   async function requestAiOrder() {
@@ -246,34 +214,46 @@
       showToast("먼저 냉장고에 식재료를 등록해 주세요.");
       return;
     }
-    status.textContent = "보유 재료와 소비기한을 분석 중";
+    const requestSnapshot = JSON.stringify({ settings: state.settings, ingredients: state.ingredients.map(({ id, name, expiryDate, quantity }) => ({ id, name, expiryDate, quantity })) });
+    status.textContent = "서버 AI가 후보 순위를 보정 중";
     button.disabled = true;
     try {
       const response = await fetch("/api/recommend", {
+        signal: AbortSignal.timeout(15000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ingredients: inventorySnapshot().map((item) => ({ name: item.name, category: item.category, quantity: item.quantity, expiry: item.expiryDate, daysUntilExpiry: expiryInfo(item).days })),
           settings: state.settings,
-          candidates: candidates.map(({ recipe, matching, missing, urgentItems, feasible, score }) => ({ id: recipe.id, name: recipe.name, ingredients: recipe.ingredients, available: matching, missing, expiringIngredients: urgentItems.map((item) => item.name), feasible, score, minutes: recipe.minutes, style: recipe.style, difficulty: recipe.difficulty })),
+          candidates: candidates.map(({ recipe, matching, missing, urgentItems, feasible, score }) => ({ id: recipe.id, name: recipe.name, ingredients: recipe.ingredients, available: matching, missing, expiringIngredients: urgentItems.map((item) => item.name), feasible, score, minutes: recipe.minutes, style: recipe.style, difficulty: recipe.difficulty, diet: recipe.diet })),
         }),
       });
       if (!response.ok) throw new Error("AI endpoint unavailable");
       const result = await response.json();
+      if (requestSnapshot !== JSON.stringify({ settings: state.settings, ingredients: state.ingredients.map(({ id, name, expiryDate, quantity }) => ({ id, name, expiryDate, quantity })) })) {
+        renderRecipes();
+        status.textContent = "조건 변경으로 최신 로컬 추천 표시";
+        return;
+      }
       const allowed = new Set(candidates.map(({ recipe }) => recipe.id));
       const ordered = Array.isArray(result.recipeIds) ? [...new Set(result.recipeIds.filter((id) => allowed.has(id)))] : [];
       if (!ordered.length) throw new Error("No valid AI recipe order returned");
       const byId = new Map(candidates.map((item) => [item.recipe.id, item]));
       const ranked = [...ordered.map((id) => byId.get(id)), ...candidates.filter((item) => !ordered.includes(item.recipe.id))];
+      for (const candidate of ranked) {
+        const current = getRecommendations().find((item) => item.recipe.id === candidate.recipe.id);
+        if (!current) continue;
+        Object.assign(candidate, current);
+      }
       const html = ranked.map(renderRecipeCard).join("");
       $("#home-recipes").innerHTML = html;
       $("#all-recipes").innerHTML = html;
-      status.textContent = "AI 맞춤 추천";
+      status.textContent = "AI 후보 순위 보정 완료";
       showToast("소비기한과 보유 재료를 반영해 추천 순서를 정했어요.");
     } catch {
-      status.textContent = "테스트 모드 · 기본 추천";
+      status.textContent = "로컬 규칙 기반 추천";
       renderRecipes();
-      showToast("AI 연결이 없어 샘플 레시피로 추천했어요.");
+      showToast("AI 연결이 없어 로컬 규칙 추천을 표시했어요.");
     } finally {
       button.disabled = false;
     }
@@ -281,7 +261,8 @@
 
   function renderExpiryRow(item) {
     const info = expiryInfo(item);
-    return `<div class="expiring-row"><span class="food-emoji">${ingredientEmoji(item)}</span><div><span class="food-name">${escapeHtml(item.name)}</span><span class="food-meta">${escapeHtml(item.quantity)} · ${escapeHtml(item.storage)}</span></div><span class="expiry-date">${dateLabel(item.expiryDate)}</span><span class="expiry-pill ${info.status}">${info.label}</span></div>`;
+    const label = info.status === "expired" ? "기한 지남 · 상태 확인" : info.label;
+    return `<div class="expiring-row"><span class="food-emoji">${ingredientEmoji(item)}</span><div><span class="food-name">${escapeHtml(item.name)}</span><span class="food-meta">${escapeHtml(item.quantity)} · ${escapeHtml(item.storage)}</span></div><span class="expiry-date">${dateLabel(item.expiryDate)}</span><span class="expiry-pill ${info.status}">${label}</span></div>`;
   }
 
   function renderIngredientCard(item) {
@@ -323,14 +304,15 @@
 
   function updateDashboard() {
     const ingredients = state.ingredients;
-    const upcoming = sortedIngredients().filter((item) => expiryInfo(item).days >= 0 && expiryInfo(item).days <= 7);
-    const urgent = [...sortedIngredients().filter((item) => expiryInfo(item).days < 0), ...upcoming];
-    const top = urgent[0];
+    const upcoming = expiringIngredients();
+    const expired = sortedIngredients().filter((item) => expiryInfo(item).days < 0);
+    const urgent = [...upcoming, ...expired];
+    const top = upcoming[0] ?? expired[0];
     $("#welcome-count").textContent = `${ingredients.length}개`;
     $("#metric-total").textContent = ingredients.length;
-    $("#metric-expiring").textContent = urgent.length;
+    $("#metric-expiring").textContent = upcoming.length;
     $("#metric-priority").textContent = top ? top.name : "없어요";
-    $("#priority-hint").textContent = top ? `${expiryInfo(top).label} · ${top.quantity}` : "기한 임박 재료가 없어요";
+    $("#priority-hint").textContent = top ? `${expiryInfo(top).status === "expired" ? "기한 지남 · 상태 확인" : expiryInfo(top).label} · ${top.quantity}` : "기한 임박 재료가 없어요";
     $("#expiring-heading-count").textContent = urgent.length;
     const display = urgent.slice(0, 4);
     $("#expiring-list").innerHTML = display.length ? display.map(renderExpiryRow).join("") : `<div class="empty-inline">소비기한이 임박한 식재료가 없어요. 여유 있게 즐겨요!</div>`;
@@ -343,12 +325,14 @@
     $("#waste-score").textContent = waste ? state.waste.filter((item) => item.date?.startsWith(month)).length : "0";
     $("#score-title").textContent = waste ? "폐기 기록을 확인했어요" : "기록이 쌓이면 보여드릴게요";
     $("#score-description").textContent = waste ? "폐기 이유와 금액을 가계부에서 확인해요." : "폐기한 식재료가 있으면 기록해 보세요.";
+    const header = $("#page-home .expiring-panel .panel-heading p");
+    if (header) header.textContent = expired.length ? `임박 재료 ${upcoming.length}개 · 기한 지난 재료 ${expired.length}개는 상태를 확인해 주세요.` : "소비기한이 가까운 순서로 모았어요.";
   }
 
   function renderShopping() {
     const list = $("#shopping-list");
     list.innerHTML = state.shopping.map((item) => {
-      const isOwned = state.ingredients.some((ingredient) => ingredient.name.trim().toLocaleLowerCase("ko-KR") === item.name.trim().toLocaleLowerCase("ko-KR"));
+      const isOwned = state.ingredients.some((ingredient) => domain.normalizeIngredientName(ingredient.name) === domain.normalizeIngredientName(item.name));
       return `<div class="shopping-item ${item.done ? "done" : ""}"><input class="shopping-check" type="checkbox" data-shopping-check="${escapeHtml(item.id)}" ${item.done ? "checked" : ""} aria-label="${escapeHtml(item.name)} 구매 완료"><span class="shopping-item-name">${escapeHtml(item.name)}</span>${isOwned ? `<span class="shopping-have">보유 중</span>` : ""}<button class="shopping-delete" data-shopping-delete="${escapeHtml(item.id)}" aria-label="${escapeHtml(item.name)} 삭제">×</button></div>`;
     }).join("");
     $("#shopping-empty").classList.toggle("hidden", state.shopping.length > 0);
@@ -357,10 +341,11 @@
 
   function renderPurchases() {
     const month = activeMonth();
-    const purchases = state.ingredients.filter((item) => item.purchaseDate?.startsWith(month) && Number(item.price) > 0).sort((left, right) => right.purchaseDate.localeCompare(left.purchaseDate));
-    $("#purchase-list").innerHTML = purchases.map((item) => `<div class="purchase-row"><span class="food-emoji">${ingredientEmoji(item)}</span><div><b>${escapeHtml(item.name)}</b><small>${dateLabel(item.purchaseDate)} · ${escapeHtml(item.category)}</small></div><span class="expiry-pill ${expiryInfo(item).status}">${expiryInfo(item).label}</span><strong>${won(item.price)}</strong></div>`).join("");
-    $("#purchase-empty").classList.toggle("hidden", purchases.length > 0);
-    $("#history-count").textContent = `${purchases.length}건`;
+    const purchases = state.purchases.filter((item) => item.purchaseDate?.startsWith(month)).sort((left, right) => right.purchaseDate.localeCompare(left.purchaseDate));
+    const waste = state.waste.filter((item) => item.date?.startsWith(month));
+    $("#purchase-list").innerHTML = [...purchases.map((item) => `<div class="purchase-row"><span class="food-emoji">${categoryEmoji[item.category] || "🛒"}</span><div><b>${escapeHtml(item.name)}</b><small>${dateLabel(item.purchaseDate)} · 구매${item.quantity ? ` · ${escapeHtml(item.quantity)}` : ""}</small></div><span class="ledger-kind purchase-kind">구매</span><strong>${won(item.price)}</strong></div>`), ...waste.map((item) => `<div class="purchase-row waste-row"><span class="food-emoji">${categoryEmoji[item.category] || "🛒"}</span><div><b>${escapeHtml(item.name)}</b><small>${dateLabel(item.date)} · 폐기 · ${escapeHtml(item.reason || "사유 미기록")}</small></div><span class="ledger-kind waste-kind">폐기</span><strong>${won(item.price)}</strong></div>`)].join("");
+    $("#purchase-empty").classList.toggle("hidden", purchases.length + waste.length > 0);
+    $("#history-count").textContent = `${purchases.length + waste.length}건`;
   }
 
   function renderChart() {
@@ -370,24 +355,31 @@
       const date = new Date(year, month - 6 + index, 1);
       return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}`;
     });
-    const amounts = months.map(monthName => monthSpend(monthName));
+    const spending = months.map((monthName) => monthSpend(monthName));
+    const waste = months.map((monthName) => monthWaste(monthName));
+    const amounts = months.map((_, index) => Math.max(spending[index], waste[index]));
     const max = Math.max(...amounts, 1);
     $("#spending-chart").innerHTML = months.map((monthName, index) => {
-      const value = amounts[index];
-      const height = value ? Math.max(4, value / max * 100) : 3;
-      return `<div class="month-bar ${monthName === selectedMonth ? "current" : ""}" title="${monthName}: ${won(value)}"><div class="month-bar-track"><div class="month-bar-fill" style="height:${height}%"></div></div><label>${Number(monthName.slice(5))}월</label></div>`;
+      const spendHeight = spending[index] ? Math.max(4, spending[index] / max * 100) : 2;
+      const wasteHeight = waste[index] ? Math.max(4, waste[index] / max * 100) : 2;
+      return `<div class="month-bar ${monthName === selectedMonth ? "current" : ""}" title="${monthName} 구매 ${won(spending[index])} · 폐기 ${won(waste[index])}"><div class="month-bar-track"><div class="month-bar-fill" style="height:${spendHeight}%"></div><div class="month-bar-waste" style="height:${wasteHeight}%"></div></div><label>${Number(monthName.slice(5))}월</label></div>`;
     }).join("");
-    $("#chart-total").textContent = won(monthSpend(selectedMonth));
+    $("#chart-total").textContent = `구매 ${won(monthSpend(selectedMonth))} · 폐기 ${won(monthWaste(selectedMonth))}`;
   }
 
   function renderLedger() {
     const month = activeMonth();
     $("#ledger-spend").textContent = won(monthSpend(month));
-    $("#ledger-stock-count").innerHTML = `${state.ingredients.length}<small>가지</small>`;
+    $("#ledger-stock-count").innerHTML = `${state.ingredients.length}<small>건</small>`;
     $("#ledger-waste").textContent = won(monthWaste(month));
     renderShopping();
     renderPurchases();
     renderChart();
+    const monthWasteValue = monthWaste(month);
+    const monthSpendValue = monthSpend(month);
+    $("#ledger-summary").textContent = monthWasteValue > 0
+      ? expenseRatioLabel(monthSpendValue, monthWasteValue)
+      : "아직 이번 달 폐기 기록이 없어요. 구매·폐기 기록이 쌓이면 식재료 관리 흐름을 요약해 드릴게요.";
   }
 
   function renderAll() {
@@ -395,6 +387,53 @@
     renderFridge();
     renderRecipes();
     renderLedger();
+  }
+
+  function ensureLedgerPanels() {
+    const ledger = $("#page-ledger");
+    const metricCaptions = $$(".ledger-metric", ledger);
+    if (metricCaptions[0]) $(".ledger-metric small", metricCaptions[0]).innerHTML = `<i class="metric-dot mint"></i> 구매 이력 기준`;
+    if (metricCaptions[1]) $(".ledger-metric small", metricCaptions[1]).innerHTML = `<i class="metric-dot blue"></i> 현재 등록 기준`;
+    if (!$("#ledger-summary")) {
+      const summary = document.createElement("section");
+      summary.className = "panel ledger-summary-panel";
+      summary.innerHTML = `<div class="eyebrow">WASTE INSIGHT</div><p id="ledger-summary"></p>`;
+      $(".ledger-metrics", ledger).after(summary);
+    }
+    if (!$("#ledger-kind-style")) {
+      const style = document.createElement("style");
+      style.id = "ledger-kind-style";
+      style.textContent = ".ledger-kind{font-size:9px;font-weight:700}.purchase-kind{color:#49845d}.waste-kind{color:#d76f67}.month-bar-track{position:relative;display:flex;align-items:flex-end;justify-content:center;gap:3px;height:100%}.month-bar-waste{width:8px;min-height:2px;border-radius:5px 5px 0 0;background:#d78b4c}.month-bar-fill{width:8px;min-height:2px;border-radius:5px 5px 0 0;background:#79a984}.ledger-summary-panel{margin:14px 0}.ledger-summary-panel p{margin:6px 0 0;color:#627265}.ledger-legend-waste{display:inline-block;width:8px;height:8px;margin-right:4px;border-radius:50%;background:#d78b4c}";
+      document.head.append(style);
+    }
+    const chartPanel = $(".chart-panel", ledger);
+    if (chartPanel) {
+      $(".panel-heading h2", chartPanel).textContent = "월별 구매·폐기";
+      $(".panel-heading p", chartPanel).textContent = "폐기 후에도 구매 이력은 유지됩니다.";
+      $(".chart-legend span", chartPanel).textContent = "식재료 구매 · 폐기 금액";
+      $(".chart-unit", chartPanel).textContent = "금액";
+      $(".chart-legend b", chartPanel).textContent = "구매 ₩0 · 폐기 ₩0";
+    }
+    const historyHeading = $("#purchase-list")?.parentElement?.querySelector(".panel-heading");
+    if (historyHeading) {
+      const heading = $("h2", historyHeading);
+      const description = $("p", historyHeading);
+      if (heading) heading.textContent = "구매·폐기 내역";
+      if (description) description.textContent = "선택한 달의 기록을 보여드려요.";
+    }
+    if (chartPanel && !$(".ledger-key", chartPanel)) {
+      const key = document.createElement("p");
+      key.className = "ledger-key";
+      key.innerHTML = `<span class="legend-spend">● 구매</span>　<span><i class="ledger-legend-waste"></i>폐기</span>`;
+      $(".chart-legend", chartPanel).after(key);
+    }
+  }
+
+  function syncSettingButtons() {
+    for (const group of $$("[data-setting]")) {
+      const selected = state.settings[group.dataset.setting];
+      $$("[data-value]", group).forEach((button) => button.classList.toggle("active", button.dataset.value === selected));
+    }
   }
 
   function navigate(page) {
@@ -413,6 +452,7 @@
     const form = $("#ingredient-form");
     form.reset();
     $("#ingredient-id").value = item?.id || "";
+    $("#ingredient-duplicate-id") && ($("#ingredient-duplicate-id").value = "");
     $("#ingredient-modal-title").textContent = item ? "식재료 수정" : "식재료 등록";
     $("#ingredient-modal-kicker").textContent = item ? "EDIT INGREDIENT" : "ADD INGREDIENT";
     $("#ingredient-name").value = item?.name || "";
@@ -422,6 +462,47 @@
     $("#ingredient-expiry").value = item?.expiryDate || "";
     $("#ingredient-storage").value = item?.storage || "냉장";
     $("#ingredient-price").value = item?.price ?? "";
+    if (!$("#quick-ingredient-row")) {
+      const row = document.createElement("div");
+      row.id = "quick-ingredient-row";
+      row.className = "quick-ingredient-row";
+      row.setAttribute("aria-label", "자주 쓰는 식재료");
+      row.innerHTML = ["두부", "계란", "양파", "대파", "우유"].map((name) => `<button type="button" data-quick-ingredient="${name}">${name}</button>`).join("");
+      $("#ingredient-name").before(row);
+    }
+    if (!$("#purchase-shortcut-row")) {
+      const purchaseRow = document.createElement("div");
+      purchaseRow.id = "purchase-shortcut-row";
+      purchaseRow.className = "date-shortcut-row";
+      purchaseRow.innerHTML = `<button type="button" data-shortcut="purchase:0">오늘</button><button type="button" data-shortcut="purchase:-1">어제</button>`;
+      $("#ingredient-purchase").parentElement.parentElement.append(purchaseRow);
+      const expiryRow = document.createElement("div");
+      expiryRow.id = "expiry-shortcut-row";
+      expiryRow.className = "date-shortcut-row";
+      expiryRow.innerHTML = `<button type="button" data-shortcut="expiry:1">1일</button><button type="button" data-shortcut="expiry:3">3일</button><button type="button" data-shortcut="expiry:7">7일</button><button type="button" data-shortcut="expiry:14">14일</button>`;
+      $("#ingredient-expiry").parentElement.parentElement.append(expiryRow);
+    }
+    if (!$("#ingredient-duplicate-id")) {
+      const duplicateField = document.createElement("input");
+      duplicateField.type = "hidden";
+      duplicateField.id = "ingredient-duplicate-id";
+      $("#ingredient-form").prepend(duplicateField);
+    }
+    let duplicateModal = $("#ingredient-duplicate-modal");
+    if (!duplicateModal) {
+      duplicateModal = document.createElement("dialog");
+      duplicateModal.className = "modal";
+      duplicateModal.id = "ingredient-duplicate-modal";
+      duplicateModal.innerHTML = `<section class="modal-card"><div class="modal-heading"><h2>이미 보유한 재료예요</h2><button class="modal-close" data-close="ingredient-duplicate-modal" aria-label="닫기">×</button></div><p id="ingredient-duplicate-message"></p><div class="modal-actions"><button id="ingredient-duplicate-cancel" type="button" class="secondary-button">돌아가기</button><button id="ingredient-duplicate-continue" type="button" class="primary-button">별도 구매로 추가</button></div></section>`;
+      document.body.append(duplicateModal);
+    }
+    if (!$("#ingredient-duplicate-id")) {
+      const duplicateField = document.createElement("input");
+      duplicateField.type = "hidden";
+      duplicateField.id = "ingredient-duplicate-id";
+      $("#ingredient-form").prepend(duplicateField);
+    }
+    $("#quick-ingredient-row")?.classList.toggle("hidden", Boolean(item));
     $("#ingredient-modal").showModal();
   }
 
@@ -438,7 +519,7 @@
   function addShoppingItem(name, force = false) {
     const normalized = name.trim();
     if (!normalized) return false;
-    const owned = state.ingredients.some((item) => item.name.trim().toLocaleLowerCase("ko-KR") === normalized.toLocaleLowerCase("ko-KR"));
+    const owned = state.ingredients.some((item) => domain.normalizeIngredientName(item.name) === domain.normalizeIngredientName(normalized));
     if (owned && !force) {
       $("#shopping-modal-input").value = normalized;
       $("#shopping-duplicate-hint").classList.remove("hidden");
@@ -479,6 +560,24 @@
 
   function bindEvents() {
     document.addEventListener("click", (event) => {
+      const quickIngredient = event.target.closest("[data-quick-ingredient]");
+      if (quickIngredient) {
+        const name = quickIngredient.dataset.quickIngredient;
+        $("#ingredient-name").value = name;
+        $("#ingredient-category").value = categoryByQuickName[name] || "기타";
+        return;
+      }
+      const shortcut = event.target.closest("[data-shortcut]");
+      if (shortcut) {
+        const date = new Date(today);
+        if (shortcut.dataset.shortcut.startsWith("purchase:")) {
+          date.setDate(date.getDate() + Number(shortcut.dataset.shortcut.split(":")[1]));
+          $("#ingredient-purchase").value = localDate(date);
+        } else {
+          $("#ingredient-expiry").value = isoDate(Number(shortcut.dataset.shortcut.split(":")[1]));
+        }
+        return;
+      }
       const pageButton = event.target.closest("[data-page]");
       if (pageButton) { navigate(pageButton.dataset.page); }
       const closeButton = event.target.closest("[data-close]");
@@ -486,6 +585,8 @@
       const action = event.target.closest("[data-action]")?.dataset.action;
       if (action === "add-ingredient") openIngredientModal();
       if (action === "profile") $("#profile-modal").showModal();
+      const brand = event.target.closest(".brand");
+      if (brand) { event.preventDefault(); navigate("home"); }
       if (action === "open-shopping") { navigate("ledger"); $("#shopping-modal").showModal(); $("#shopping-duplicate-hint").classList.add("hidden"); }
       const edit = event.target.closest("[data-edit]");
       if (edit) openIngredientModal(state.ingredients.find((item) => item.id === edit.dataset.edit));
@@ -512,16 +613,32 @@
         state.shopping = state.shopping.filter((item) => item.id !== deleteShopping.dataset.shoppingDelete);
         persist(); renderShopping(); renderLedger(); showToast("장보기 목록에서 삭제했어요.");
       }
+      const image = event.target.closest(".recipe-visual img");
+      if (image) image.addEventListener("error", () => {
+        const fallback = document.createElement("span");
+        fallback.className = "recipe-illustration";
+        fallback.setAttribute("role", "img");
+        fallback.setAttribute("aria-label", image.alt);
+        fallback.textContent = "🍽️";
+        image.replaceWith(fallback);
+      }, { once: true });
     });
 
     $("#add-ingredient-button").addEventListener("click", () => openIngredientModal());
+    document.addEventListener("click", (event) => {
+      const quick = event.target.closest("[data-quick-ingredient]");
+      if (!quick) return;
+      const name = quick.dataset.quickIngredient;
+      $("#ingredient-name").value = name;
+      $("#ingredient-category").value = categoryByQuickName[name] || "기타";
+    });
     $("#ingredient-form").addEventListener("submit", (event) => {
       event.preventDefault();
       const id = $("#ingredient-id").value;
       const existing = state.ingredients.find((item) => item.id === id);
       const purchaseDate = $("#ingredient-purchase").value;
       const expiryDate = $("#ingredient-expiry").value;
-      if (!safeDate(purchaseDate) || !safeDate(expiryDate)) { showToast("구매일과 소비기한을 확인해 주세요."); return; }
+      if (!domain.isValidDate(purchaseDate) || !domain.isValidDate(expiryDate)) { showToast("구매일과 소비기한을 확인해 주세요."); return; }
       const item = {
         id: id || makeId(),
         name: $("#ingredient-name").value.trim(),
@@ -533,11 +650,48 @@
         price: Math.max(0, Number($("#ingredient-price").value) || 0),
         sample: existing?.sample || false,
       };
+      if (!item.name || !item.quantity) { showToast("식재료 이름과 수량을 입력해 주세요."); return; }
       if (item.expiryDate < item.purchaseDate) { showToast("소비기한은 구매일보다 빠를 수 없어요."); return; }
-      if (existing) state.ingredients = state.ingredients.map((entry) => entry.id === id ? item : entry);
-      else state.ingredients.push(item);
+      const duplicate = domain.isDuplicateIngredient(state.ingredients, item, item.id);
+      if (duplicate && $("#ingredient-duplicate-id").value !== "confirmed") {
+        $("#ingredient-duplicate-message").textContent = `이미 ${duplicate.quantity} 보유 중이에요. 기존 정보로 돌아가거나 별도 구매 로트로 계속 추가할 수 있어요.`;
+        $("#ingredient-duplicate-modal").dataset.pendingItem = JSON.stringify(item);
+        $("#ingredient-duplicate-modal").showModal();
+        return;
+      }
+      $("#ingredient-duplicate-id").value = "";
+      if (existing) {
+      state.ingredients = state.ingredients.map((entry) => entry.id === id ? item : entry);
+        state.purchases = state.purchases.map((purchase) => purchase.ingredientId === id
+          ? { ...purchase, name: item.name, category: item.category, quantity: item.quantity, purchaseDate, price: item.price }
+          : purchase);
+      } else {
+      state.ingredients.push(item);
+      state.purchases = state.purchases.filter((purchase) => purchase.ingredientId !== item.id);
+      state.purchases.push({ id: `purchase-${item.id}`, ingredientId: item.id, name: item.name, category: item.category, quantity: item.quantity, purchaseDate, price: item.price });
+      }
       persist(); $("#ingredient-modal").close(); renderAll();
       showToast(existing ? "식재료 정보를 수정했어요." : "냉장고에 식재료를 추가했어요.");
+    });
+    $("#ingredient-duplicate-continue")?.addEventListener("click", () => {
+      const pending = JSON.parse($("#ingredient-duplicate-modal").dataset.pendingItem || "null");
+      if (!pending) return;
+        const editingId = $("#ingredient-id").value;
+      $("#ingredient-duplicate-id").value = "confirmed";
+      $("#ingredient-duplicate-modal").close();
+        $("#ingredient-id").value = editingId || "";
+      Object.assign($("#ingredient-name"), { value: pending.name });
+      Object.assign($("#ingredient-category"), { value: pending.category });
+      Object.assign($("#ingredient-quantity"), { value: pending.quantity });
+      Object.assign($("#ingredient-purchase"), { value: pending.purchaseDate });
+      Object.assign($("#ingredient-expiry"), { value: pending.expiryDate });
+      Object.assign($("#ingredient-storage"), { value: pending.storage });
+      Object.assign($("#ingredient-price"), { value: pending.price });
+      $("#ingredient-form").requestSubmit();
+    });
+    $("#ingredient-duplicate-cancel")?.addEventListener("click", () => {
+      $("#ingredient-duplicate-modal").close();
+      $("#ingredient-duplicate-id").value = "";
     });
 
     $("#waste-form").addEventListener("submit", (event) => {
@@ -545,7 +699,7 @@
       const id = $("#waste-id").value;
       const item = state.ingredients.find((entry) => entry.id === id);
       if (!item) return;
-      state.waste.unshift({ id: makeId(), ingredientId: item.id, name: item.name, category: item.category, price: Number(item.price) || 0, date: localDate(today), reason: $("#waste-reason").value });
+      state.waste.unshift({ id: makeId(), ingredientId: item.id, name: item.name, category: item.category, price: Number(item.price) || 0, date: localDate(today), purchaseDate: item.purchaseDate, reason: $("#waste-reason").value });
       state.ingredients = state.ingredients.filter((entry) => entry.id !== id);
       persist(); $("#waste-modal").close(); renderAll();
       showToast(`${item.name} 폐기 내역을 가계부에 기록했어요.`);
@@ -567,6 +721,7 @@
       state.settings[group.dataset.setting] = choice.dataset.value;
       $$(".choice", group).forEach((button) => button.classList.toggle("active", button === choice));
       persist();
+      renderRecipes();
     });
     $("#generate-recipes").addEventListener("click", requestAiOrder);
 
@@ -591,7 +746,7 @@
     $("#shopping-modal-form").addEventListener("submit", (event) => {
       event.preventDefault();
       const name = $("#shopping-modal-input").value;
-      const owned = state.ingredients.some((item) => item.name.trim().toLocaleLowerCase("ko-KR") === name.trim().toLocaleLowerCase("ko-KR"));
+      const owned = state.ingredients.some((item) => domain.normalizeIngredientName(item.name) === domain.normalizeIngredientName(name));
       if (addShoppingItem(name, owned)) $("#shopping-modal").close();
     });
 
@@ -601,7 +756,17 @@
     $("#reset-sample-data").addEventListener("click", () => {
       if (!window.confirm("현재 식재료와 장보기·폐기 기록을 샘플 데이터로 바꿀까요?")) return;
       Object.assign(state, defaultState());
-      persist(); $("#profile-modal").close(); renderAll(); showToast("샘플 데이터로 돌아왔어요.");
+      syncSettingButtons(); persist(); $("#profile-modal").close(); renderAll(); showToast("샘플 데이터로 돌아왔어요.");
+    });
+    $("#clear-all-data").addEventListener("click", () => {
+      if (!window.confirm("재고, 구매, 장보기, 폐기 기록을 모두 삭제할까요? 이 작업은 되돌릴 수 없어요.")) return;
+      Object.assign(state, { ...defaultState(), ingredients: [], purchases: [], shopping: [], waste: [] });
+      persist(); $("#profile-modal").close(); renderAll(); showToast("모든 데이터를 비웠어요.");
+    });
+    $("#date-shortcuts")?.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-expiry-days]");
+      if (!button) return;
+      $("#ingredient-expiry").value = isoDate(Number(button.dataset.expiryDays));
     });
     $("#notification-button").addEventListener("click", () => {
       const count = expiringIngredients().length;
@@ -618,6 +783,8 @@
     const weekdays = ["일", "월", "화", "수", "목", "금", "토"];
     $("#today-label").textContent = `${today.getFullYear()}. ${today.getMonth() + 1}. ${today.getDate()} (${weekdays[today.getDay()]})`;
     bindEvents();
+    ensureLedgerPanels();
+    syncSettingButtons();
     renderAll();
   }
 

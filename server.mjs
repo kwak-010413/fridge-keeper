@@ -18,18 +18,36 @@ app.post("/api/recommend", async (request, response) => {
   const ingredients = Array.isArray(request.body?.ingredients) ? request.body.ingredients.slice(0, 100) : [];
   const candidates = Array.isArray(request.body?.candidates) ? request.body.candidates.slice(0, 3) : [];
   const settings = request.body?.settings && typeof request.body.settings === "object" ? request.body.settings : {};
+  const validStyle = new Set(["자유식", "한식", "양식", "중식", "일식"]);
+  const validDiet = new Set(["일반식", "다이어트식", "고단백식"]);
+  const validDifficulty = new Set(["간단", "일반"]);
+  const validTime = settings.time === "any" || [10, 20, 30].includes(Number(settings.time));
+  if (!validStyle.has(settings.style) || !validDiet.has(settings.diet) || !validDifficulty.has(settings.difficulty) || !validTime) {
+    return response.status(400).json({ error: "Invalid recipe settings" });
+  }
   const validCandidates = candidates.filter((candidate) => {
     if (!candidate || typeof candidate.id !== "string" || !Array.isArray(candidate.ingredients)) return false;
     const available = Array.isArray(candidate.available) ? candidate.available : [];
-    const expired = ingredients.some((item) => Number(item.daysUntilExpiry) < 0 && available.includes(item.name));
-    return candidate.feasible === true && !expired;
+    const expired = ingredients.some((item) => Number(item.daysUntilExpiry) < 0 && available.some((name) => name === item.name));
+    const settingCompatible = (settings.style === "자유식" || candidate.style === settings.style)
+      && (settings.time === "any" || Number(candidate.minutes) <= Number(settings.time))
+      && (candidate.diet === settings.diet || (Array.isArray(candidate.additionalDiets) && candidate.additionalDiets.includes(settings.diet)))
+      && candidate.difficulty === settings.difficulty;
+    const actuallyFeasible = Array.isArray(candidate.missing) && candidate.missing.length === 0
+      && Array.isArray(candidate.available)
+      && candidate.ingredients.every((name) => candidate.available.includes(name));
+    return actuallyFeasible && settingCompatible && !expired;
   });
 
   if (!apiKey) return response.status(503).json({ error: "AI service is not configured" });
   if (!validCandidates.length) return response.status(400).json({ error: "No feasible recipe candidates provided" });
 
+  let timeout;
   try {
+    const controller = new AbortController();
+    timeout = setTimeout(() => controller.abort(), 15000);
     const upstream = await fetch("https://api.openai.com/v1/responses", {
+      signal: controller.signal,
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -39,6 +57,7 @@ app.post("/api/recommend", async (request, response) => {
         max_output_tokens: 200,
       }),
     });
+    clearTimeout(timeout);
     if (!upstream.ok) {
       console.error("AI provider returned status", upstream.status);
       return response.status(502).json({ error: "AI recommendation unavailable" });
@@ -53,6 +72,8 @@ app.post("/api/recommend", async (request, response) => {
   } catch (error) {
     console.error("AI recommendation request failed", error instanceof Error ? error.message : "Unknown error");
     return response.status(502).json({ error: "AI recommendation unavailable" });
+  } finally {
+    clearTimeout(timeout);
   }
 });
 
