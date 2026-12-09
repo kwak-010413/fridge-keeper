@@ -83,6 +83,37 @@ export function calculateRecommendations(catalog, ingredients, settings, today) 
   return results;
 }
 
+export function rankCatalogRecipes(catalog, ingredients, today, limit = 20, settings = null) {
+  const inventory = getUsableInventory(ingredients, today);
+  const inventoryByName = new Map(inventory.map((item) => [normalizeIngredientName(item.name), item]));
+  return catalog
+    .filter((recipe) => !settings || settings.style === "자유식" || recipe.style === settings.style)
+    .filter((recipe) => !settings || settings.time === "any" || recipe.minutes <= Number(settings.time))
+    .filter((recipe) => !settings || recipe.diet === settings.diet || (recipe.additionalDiets ?? []).includes(settings.diet))
+    .filter((recipe) => !settings || recipe.difficulty === settings.difficulty)
+    .map((recipe) => {
+      const matching = recipe.ingredients.filter((name) => inventoryByName.has(normalizeIngredientName(name)));
+      const missing = recipe.ingredients.filter((name) => !inventoryByName.has(normalizeIngredientName(name)));
+      const matchingInventory = matching.map((name) => inventoryByName.get(normalizeIngredientName(name)));
+      const urgentItems = matchingInventory.filter((item) => item.daysUntilExpiry <= 7)
+        .sort((left, right) => left.daysUntilExpiry - right.daysUntilExpiry);
+      const matchRatio = recipe.ingredients.length ? matching.length / recipe.ingredients.length : 0;
+      return {
+        recipe,
+        matching,
+        missing,
+        optionalMissing: (recipe.optional ?? []).filter((name) => !inventoryByName.has(normalizeIngredientName(name))),
+        urgentItems,
+        feasible: missing.length === 0,
+        matchRatio,
+        score: (missing.length === 0 ? 10000 : 0) + matchRatio * 1000 + urgentItems.length * 50 + matching.length * 10 - missing.length,
+      };
+    })
+    .filter((result) => result.matching.length > 0)
+    .sort((left, right) => right.score - left.score || right.matchRatio - left.matchRatio || left.recipe.minutes - right.recipe.minutes)
+    .slice(0, limit);
+}
+
 export function sumPurchasesByMonth(purchases, month) {
   return purchases
     .filter((item) => Number.isFinite(Date.parse(`${item.purchaseDate}T00:00:00`)))

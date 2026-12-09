@@ -1,8 +1,8 @@
-import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, scoreRecipe as scoreRecipeDomain, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
+import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, rankCatalogRecipes, scoreRecipe as scoreRecipeDomain, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
 
 (() => {
   "use strict";
-  const domain = { calculateRecommendations, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, scoreRecipeDomain, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients };
+  const domain = { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, rankCatalogRecipes, scoreRecipeDomain, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients };
 
   const STORAGE_KEY = "fridge-keeper.v1";
   const $ = (selector, root = document) => root.querySelector(selector);
@@ -78,6 +78,8 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
   const state = loadState();
   let activeFilter = "all";
   let activePage = "home";
+  let recipeMode = "local";
+  let displayedRecipes = [];
   let toastTimer;
   const catalog = [
       { id: "spinach-egg-bowl", name: "시금치 달걀 덮밥", emoji: "🍳", tint: "#e8f0df", imageUrl: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=900&q=80", style: "한식", minutes: 15, difficulty: "간단", diet: "고단백식", ingredients: ["시금치", "달걀"], optional: ["밥", "간장", "참기름"], steps: ["시금치는 깨끗하게 씻어 먹기 좋은 크기로 잘라요.", "팬에 기름을 두르고 시금치를 숨이 살짝 죽을 때까지 볶아요.", "달걀을 풀어 넣고 부드럽게 익힌 뒤 간장으로 간해요.", "따뜻한 밥 위에 올리고 참기름을 둘러 마무리해요."], match: ["시금치", "달걀"] },
@@ -96,6 +98,23 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
     { id: "tomato-mushroom-saute", name: "토마토 양송이 따뜻한 샐러드", emoji: "🍅", style: "양식", minutes: 12, difficulty: "간단", diet: "다이어트식", ingredients: ["방울토마토", "양송이버섯"], optional: ["올리브유", "마늘", "소금"], steps: ["양송이버섯은 도톰하게 썰고 방울토마토는 반으로 잘라요.", "팬에 올리브유와 마늘을 넣고 향을 내요.", "버섯을 먼저 볶다가 토마토를 넣고 껍질이 살짝 주름질 때까지 익혀요.", "소금과 후추로 간하고 따뜻하게 담아내요."], match: ["방울토마토", "양송이버섯"] },
       { id: "dubu-scallion-bowl", name: "대파 두부 간장 덮밥", emoji: "🍚", style: "한식", minutes: 15, difficulty: "간단", diet: "일반식", ingredients: ["두부", "대파"], optional: ["밥", "간장", "참기름"], steps: ["두부는 물기를 빼고 한입 크기로 썰어요.", "대파를 송송 썰어 기름에 볶아 향을 내요.", "두부를 넣고 간장으로 간해 노릇하게 익혀요.", "밥 위에 올리고 참기름을 둘러 마무리해요."], match: ["두부", "대파"] },
       { id: "onion-egg-stir-fry", name: "양파 달걀 볶음", emoji: "🍳", style: "중식", minutes: 12, difficulty: "간단", diet: "고단백식", ingredients: ["양파", "달걀"], optional: ["간장", "후추", "식용유"], steps: ["양파를 얇게 썰고 달걀을 풀어요.", "팬에 양파를 넣고 투명해질 때까지 볶아요.", "달걀물을 부어 부드럽게 익히며 섞어요.", "간장과 후추로 간을 맞춰 담아요."], match: ["양파", "달걀"] },
+      { id: "kimchi-fried-rice", name: "김치볶음밥", emoji: "🍚", style: "한식", minutes: 15, difficulty: "간단", diet: "일반식", ingredients: ["김치", "밥"], optional: ["달걀", "대파", "참기름"], steps: ["김치와 대파를 잘게 썰어요.", "팬에 김치를 볶다가 밥을 넣고 고루 섞어요.", "간장으로 간을 맞추고 참기름을 둘러요.", "원하면 달걀 프라이를 올려 완성해요."], match: ["김치", "밥"] },
+      { id: "tofu-kimchi-stew", name: "두부 김치찌개", emoji: "🍲", style: "한식", minutes: 25, difficulty: "간단", diet: "일반식", ingredients: ["김치", "두부", "양파"], optional: ["대파", "고춧가루", "멸치육수"], steps: ["김치와 양파를 먹기 좋게 썰어요.", "냄비에서 김치와 양파를 볶다가 물이나 육수를 부어요.", "끓으면 두부를 넣고 10분간 더 끓여요.", "대파를 올려 마무리해요."], match: ["김치", "두부", "양파"] },
+      { id: "scallion-egg-roll", name: "대파 달걀말이", emoji: "🍳", style: "한식", minutes: 12, difficulty: "간단", diet: "고단백식", ingredients: ["달걀", "대파"], optional: ["소금", "당근", "식용유"], steps: ["대파를 잘게 썰고 달걀에 소금을 넣어 풀어요.", "달걀물에 대파를 섞어요.", "약불 팬에 얇게 붓고 반쯤 익으면 돌돌 말아요.", "먹기 좋은 크기로 썰어 담아요."], match: ["달걀", "대파"] },
+      { id: "spinach-doenjang-soup", name: "시금치 된장국", emoji: "🥣", style: "한식", minutes: 20, difficulty: "간단", diet: "일반식", ingredients: ["시금치"], optional: ["된장", "두부", "대파"], steps: ["시금치를 씻어 먹기 좋게 잘라요.", "냄비에 물을 끓이고 된장을 풀어요.", "시금치를 넣고 부드러워질 때까지 끓여요.", "두부나 대파가 있으면 더해 한소끔 끓여요."], match: ["시금치"] },
+      { id: "mushroom-rice-bowl", name: "버섯 간장 덮밥", emoji: "🍚", style: "한식", minutes: 18, difficulty: "간단", diet: "일반식", ingredients: ["양송이버섯", "밥"], optional: ["양파", "간장", "참기름"], steps: ["버섯과 양파를 얇게 썰어요.", "팬에 버섯을 볶고 간장으로 간을 맞춰요.", "밥 위에 볶은 버섯을 올려요.", "참기름을 조금 둘러 완성해요."], match: ["양송이버섯", "밥"] },
+      { id: "tomato-tofu-salad", name: "토마토 두부 샐러드", emoji: "🥗", style: "자유식", minutes: 10, difficulty: "간단", diet: "다이어트식", ingredients: ["방울토마토", "두부"], optional: ["어린잎 채소", "올리브유", "발사믹 식초"], steps: ["두부는 물기를 빼고 깍둑썰기해요.", "방울토마토를 반으로 잘라요.", "접시에 두부와 토마토를 담아요.", "올리브유와 발사믹 식초를 뿌려요."], match: ["방울토마토", "두부"] },
+      { id: "chicken-egg-fried-rice", name: "닭가슴살 달걀 볶음밥", emoji: "🍳", style: "한식", minutes: 20, difficulty: "간단", diet: "고단백식", ingredients: ["닭가슴살", "달걀", "밥"], optional: ["대파", "간장", "후추"], steps: ["닭가슴살을 작게 썰고 달걀을 풀어요.", "팬에서 닭가슴살을 속까지 익혀요.", "달걀과 밥을 넣고 함께 볶아요.", "간장과 후추로 간을 맞춰요."], match: ["닭가슴살", "달걀", "밥"] },
+      { id: "milk-egg-toast", name: "달걀 우유 토스트", emoji: "🍞", style: "양식", minutes: 10, difficulty: "간단", diet: "일반식", ingredients: ["달걀", "우유", "식빵"], optional: ["버터", "설탕", "시나몬"], steps: ["달걀과 우유를 섞어요.", "식빵을 달걀물에 적셔요.", "버터 두른 팬에서 앞뒤로 노릇하게 구워요.", "취향에 따라 시나몬이나 설탕을 더해요."], match: ["달걀", "우유", "식빵"] },
+      { id: "onion-miso-soup", name: "양파 달걀국", emoji: "🥣", style: "한식", minutes: 15, difficulty: "간단", diet: "일반식", ingredients: ["양파", "달걀"], optional: ["대파", "국간장", "다시마 육수"], steps: ["양파를 얇게 썰고 달걀을 풀어요.", "냄비에 육수와 양파를 넣어 끓여요.", "양파가 투명해지면 달걀물을 천천히 둘러요.", "국간장으로 간하고 대파를 올려요."], match: ["양파", "달걀"] },
+      { id: "banana-milk-smoothie", name: "바나나 우유 스무디", emoji: "🥤", style: "자유식", minutes: 5, difficulty: "간단", diet: "다이어트식", ingredients: ["바나나", "우유"], optional: ["얼음", "꿀"], steps: ["바나나 껍질을 벗겨 잘라요.", "바나나와 우유, 얼음을 믹서에 넣어요.", "부드럽게 갈아 컵에 담아요."], match: ["바나나", "우유"] },
+      { id: "cucumber-kimchi-salad", name: "오이 김치무침", emoji: "🥒", style: "한식", minutes: 10, difficulty: "간단", diet: "다이어트식", ingredients: ["오이", "김치"], optional: ["고춧가루", "식초", "참기름"], steps: ["오이를 얇게 썰고 김치를 잘게 썰어요.", "볼에 오이와 김치를 담아요.", "고춧가루와 식초를 넣고 가볍게 무쳐요.", "참기름을 둘러 마무리해요."], match: ["오이", "김치"] },
+      { id: "potato-onion-stir-fry", name: "감자 양파볶음", emoji: "🥔", style: "한식", minutes: 20, difficulty: "간단", diet: "일반식", ingredients: ["감자", "양파"], optional: ["당근", "소금", "식용유"], steps: ["감자와 양파를 가늘게 채 썰어요.", "팬에 기름을 두르고 감자를 먼저 볶아요.", "감자가 익으면 양파를 넣어 함께 볶아요.", "소금으로 간을 맞춰 담아요."], match: ["감자", "양파"] },
+      { id: "tuna-kimchi-rice", name: "참치 김치 덮밥", emoji: "🍚", style: "한식", minutes: 12, difficulty: "간단", diet: "일반식", ingredients: ["참치", "김치", "밥"], optional: ["대파", "김가루", "참기름"], steps: ["김치를 잘게 썰어 팬에 볶아요.", "기름을 뺀 참치를 넣고 함께 볶아요.", "따뜻한 밥 위에 김치참치를 올려요.", "김가루와 참기름을 곁들여요."], match: ["참치", "김치", "밥"] },
+      { id: "yogurt-fruit-bowl", name: "요거트 과일 볼", emoji: "🥣", style: "자유식", minutes: 5, difficulty: "간단", diet: "다이어트식", ingredients: ["우유", "바나나"], optional: ["플레인 요거트", "견과류", "꿀"], steps: ["바나나를 한입 크기로 썰어요.", "그릇에 요거트를 담아요.", "바나나와 견과류를 올려요.", "기호에 따라 꿀을 더해요."], match: ["우유", "바나나"] },
+      { id: "tofu-egg-pancake", name: "두부 달걀전", emoji: "🥞", style: "한식", minutes: 15, difficulty: "간단", diet: "고단백식", ingredients: ["두부", "달걀"], optional: ["대파", "소금", "식용유"], steps: ["두부의 물기를 빼고 으깨요.", "달걀과 소금, 다진 대파를 섞어요.", "한 숟가락씩 팬에 올려 앞뒤로 노릇하게 부쳐요.", "따뜻할 때 간장과 함께 내요."], match: ["두부", "달걀"] },
+      { id: "tomato-milk-pasta", name: "토마토 크림 파스타", emoji: "🍝", style: "양식", minutes: 25, difficulty: "일반", diet: "일반식", ingredients: ["방울토마토", "우유", "파스타면"], optional: ["양송이버섯", "마늘", "치즈"], steps: ["파스타면을 포장지 안내대로 삶아요.", "팬에 마늘과 토마토를 볶아요.", "우유를 넣고 약불에서 끓인 뒤 면을 넣어 섞어요.", "치즈와 후추로 마무리해요."], match: ["방울토마토", "우유", "파스타면"] },
+      { id: "cabbage-egg-wrap", name: "양배추 달걀볶음", emoji: "🥬", style: "한식", minutes: 15, difficulty: "간단", diet: "고단백식", ingredients: ["양배추", "달걀"], optional: ["대파", "굴소스", "후추"], steps: ["양배추를 가늘게 썰고 달걀을 풀어요.", "팬에서 양배추를 숨이 죽을 때까지 볶아요.", "달걀물을 붓고 부드럽게 섞어 익혀요.", "굴소스나 소금으로 간을 맞춰요."], match: ["양배추", "달걀"] },
   ];
 
   function persist() {
@@ -161,6 +180,7 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
   }
 
   function reasonForRecipe(result) {
+    if (result.recipe.aiReason) return result.recipe.aiReason;
     if (result.urgentItems.length) {
       const earliest = result.urgentItems[0];
       const info = expiryInfo(earliest);
@@ -186,11 +206,14 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
       ...matching.map((name) => `<span class="ingredient-tag ${urgentItems.some((item) => item.name === name) ? "urgent-ingredient" : ""}">${escapeHtml(name)}${urgentItems.some((item) => item.name === name) ? " · 임박" : ""}</span>`),
       ...missing.slice(0, 3).map((name) => `<span class="ingredient-tag missing">+ ${escapeHtml(name)}</span>`),
     ].join("");
-    return `<article class="recipe-card"><div class="recipe-image-wrap">${recipeImage(recipe, index)}${feasible ? `<span class="recipe-fit-badge">보유 재료로 가능</span>` : ""}</div><div class="recipe-content"><div class="recipe-overline">${urgentItems.length ? `<span class="recipe-urgent-label">소비기한 우선</span>` : `<span>${escapeHtml(recipe.style)} · ${recipe.difficulty === "간단" ? "간단" : "보통"}</span>`}</div><h3>${escapeHtml(recipe.name)}</h3><p class="recipe-reason">${escapeHtml(reasonForRecipe(result))}</p><div class="recipe-ingredient-breakdown"><div><span>활용 재료</span><b>${matching.length ? matching.map(escapeHtml).join(" · ") : "보유 재료 없음"}</b></div><div><span>추가로 필요한 재료</span><b>${missing.length ? missing.map(escapeHtml).join(" · ") : "없음"}</b></div>${result.optionalMissing?.length ? `<div><span>있으면 좋아요</span><b>${result.optionalMissing.map(escapeHtml).join(" · ")}</b></div>` : ""}</div><div class="ingredient-tags">${tags}</div><div class="recipe-card-footer"><span>◷ ${recipe.minutes}분 · ${recipe.difficulty === "간단" ? "간단해요" : "보통 난이도"}</span><button data-recipe="${recipe.id}">조리 순서 보기 →</button></div></div></article>`;
+    const matchPercent = Math.round((result.matchRatio ?? (recipe.ingredients.length ? matching.length / recipe.ingredients.length : 0)) * 100);
+    return `<article class="recipe-card"><div class="recipe-image-wrap">${recipeImage(recipe, index)}${feasible ? `<span class="recipe-fit-badge">보유 재료로 가능</span>` : ""}</div><div class="recipe-content"><div class="recipe-overline"><span class="recipe-source-badge ${recipe.source === "ai" ? "ai-source" : "local-source"}">${recipe.source === "ai" ? "✦ AI 맞춤 추천" : "▤ 기존 레시피"}</span><span>${urgentItems.length ? "소비기한 우선" : `${escapeHtml(recipe.style)} · ${recipe.difficulty === "간단" ? "간단" : "보통"}`}</span></div><h3>${escapeHtml(recipe.name)}</h3><p class="recipe-reason">${escapeHtml(reasonForRecipe(result))}</p><div class="recipe-ingredient-breakdown"><div><span>보유 재료 · 일치율</span><b>${matching.length ? matching.map(escapeHtml).join(" · ") : "보유 재료 없음"} · ${matchPercent}%</b></div><div><span>추가로 필요한 재료</span><b>${missing.length ? missing.map(escapeHtml).join(" · ") : "없음"}</b></div>${result.optionalMissing?.length ? `<div><span>있으면 좋아요</span><b>${result.optionalMissing.map(escapeHtml).join(" · ")}</b></div>` : ""}</div><div class="ingredient-tags">${tags}</div><div class="recipe-card-footer"><span>◷ ${recipe.minutes}분 · ${recipe.difficulty === "간단" ? "간단해요" : "보통 난이도"}</span><button data-recipe="${escapeHtml(recipe.id)}">상세 레시피 보기 →</button></div></div></article>`;
   }
 
   function renderRecipes() {
-    const results = getRecommendations();
+    recipeMode = "local";
+    const results = domain.rankCatalogRecipes(catalog, state.ingredients, localDate(today), 20, state.settings).map((result) => ({ ...result, recipe: { ...result.recipe, source: "local" } }));
+    displayedRecipes = results;
     const markup = results.map(renderRecipeCard).join("");
     const empty = state.ingredients.length === 0;
     const message = empty
@@ -198,62 +221,98 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
       : `<div class="recipe-empty-state"><span>🍽️</span><b>선택한 조건과 재고에 맞는 메뉴가 없어요</b><small>요리 종류, 시간, 식단 목표, 난이도를 바꾸거나 재료를 더 등록해 주세요. 만료 재료는 추천 재고에서 제외했어요.</small></div>`;
     $("#home-recipes").innerHTML = results.length ? markup : message;
     $("#all-recipes").innerHTML = results.length ? markup : message;
-    if (!$("#ai-status-text").textContent.startsWith("AI 후보 순위 보정")) {
-      $("#ai-status-text").textContent = "로컬 규칙 기반 추천";
-    }
-    $("#recipe-result-count").textContent = `현재 재료로 추천 ${results.length}개`;
+    const homeHeading = $("#home-recipes").closest(".recipes-panel")?.querySelector(".panel-heading h2");
+    if (homeHeading) homeHeading.textContent = "기존 레시피 추천";
+    const homeDescription = $("#home-recipes").closest(".recipes-panel")?.querySelector(".panel-heading p");
+    if (homeDescription) homeDescription.textContent = "앱 내부 레시피를 보유 재료 일치율과 소비기한 기준으로 정렬했어요.";
+    $("#ai-status-text").textContent = "기존 레시피 추천 · API 호출 없음";
+    $("#recipe-mode-label").textContent = "기존 레시피 추천";
+    $("#recipe-result-count").textContent = `추천 메뉴 ${results.length}개`;
     $("#recommendation-basis").textContent = `냉장고 ${state.ingredients.length}종 · 소비기한 임박 재료 ${inventorySnapshot().filter((item) => expiryInfo(item).days >= 0 && expiryInfo(item).days <= 7).length}종 분석 · 식단 조건 적용`;
   }
 
-  async function requestAiOrder() {
+  async function requestAiRecipes() {
     const status = $("#ai-status-text");
     const button = $("#generate-recipes");
-    const candidates = getRecommendations();
-    if (!candidates.length) {
+    if (!state.ingredients.length) {
       renderRecipes();
       showToast("먼저 냉장고에 식재료를 등록해 주세요.");
       return;
     }
     const requestSnapshot = JSON.stringify({ settings: state.settings, ingredients: state.ingredients.map(({ id, name, expiryDate, quantity }) => ({ id, name, expiryDate, quantity })) });
-    status.textContent = "서버 AI가 후보 순위를 보정 중";
+    recipeMode = "ai";
+    status.textContent = "AI 맞춤 레시피를 생성 중";
     button.disabled = true;
     try {
       const response = await fetch("/api/recommend", {
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(30000),
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          ingredients: inventorySnapshot().map((item) => ({ name: item.name, category: item.category, quantity: item.quantity, expiry: item.expiryDate, daysUntilExpiry: expiryInfo(item).days })),
+          ingredients: state.ingredients.map((item) => ({ name: item.name, category: item.category, quantity: item.quantity, expiry: item.expiryDate, daysUntilExpiry: expiryInfo(item).days })),
           settings: state.settings,
-          candidates: candidates.map(({ recipe, matching, missing, urgentItems, feasible, score }) => ({ id: recipe.id, name: recipe.name, ingredients: recipe.ingredients, available: matching, missing, expiringIngredients: urgentItems.map((item) => item.name), feasible, score, minutes: recipe.minutes, style: recipe.style, difficulty: recipe.difficulty, diet: recipe.diet })),
+          candidates: [],
         }),
       });
-      if (!response.ok) throw new Error("AI endpoint unavailable");
+      if (!response.ok) {
+        let errorMessage = "AI 연결을 사용할 수 없어 로컬 규칙 추천을 표시했어요.";
+        try {
+          const payload = await response.json();
+          const errorCode = payload.error || payload.detail?.error;
+          if (errorCode === "openai_rate_limit") errorMessage = "AI 사용량 제한으로 로컬 규칙 추천을 표시했어요.";
+          else if (errorCode === "openai_authentication" || errorCode === "api_key_missing") errorMessage = "API 키 설정을 확인할 수 없어 로컬 규칙 추천을 표시했어요.";
+          else if (errorCode === "openai_connection_failed") errorMessage = "AI 서버 연결에 실패해 로컬 규칙 추천을 표시했어요.";
+        } catch {}
+        throw new Error(errorMessage);
+      }
       const result = await response.json();
       if (requestSnapshot !== JSON.stringify({ settings: state.settings, ingredients: state.ingredients.map(({ id, name, expiryDate, quantity }) => ({ id, name, expiryDate, quantity })) })) {
-        renderRecipes();
-        status.textContent = "조건 변경으로 최신 로컬 추천 표시";
+        status.textContent = "재료 또는 조건이 변경됐어요. AI 추천을 다시 눌러주세요.";
+        $("#home-recipes").innerHTML = `<div class="recipe-empty-state"><span>🧊</span><b>재료 또는 조건이 바뀌었어요</b><small>최신 정보로 AI 맞춤 추천을 다시 요청해 주세요.</small></div>`;
+        $("#all-recipes").innerHTML = $("#home-recipes").innerHTML;
         return;
       }
-      const allowed = new Set(candidates.map(({ recipe }) => recipe.id));
-      const ordered = Array.isArray(result.recipeIds) ? [...new Set(result.recipeIds.filter((id) => allowed.has(id)))] : [];
-      if (!ordered.length) throw new Error("No valid AI recipe order returned");
-      const byId = new Map(candidates.map((item) => [item.recipe.id, item]));
-      const ranked = [...ordered.map((id) => byId.get(id)), ...candidates.filter((item) => !ordered.includes(item.recipe.id))];
-      for (const candidate of ranked) {
-        const current = getRecommendations().find((item) => item.recipe.id === candidate.recipe.id);
-        if (!current) continue;
-        Object.assign(candidate, current);
-      }
+      if (!Array.isArray(result.recipes) || result.recipes.length === 0) throw new Error("AI가 유효한 레시피를 반환하지 않았어요.");
+      const ranked = result.recipes.map((item, index) => ({
+        recipe: {
+          id: `ai-recipe-${index}`,
+          source: "ai",
+          name: item.name,
+          emoji: "🍽️",
+          tint: ["#e8f0df", "#e9efe2", "#f4e9dc"][index % 3],
+          style: item.style || state.settings.style,
+          minutes: item.minutes,
+          difficulty: item.difficulty || state.settings.difficulty,
+          diet: state.settings.diet,
+          ingredients: [...item.availableIngredients, ...item.missingIngredients],
+          optional: [],
+          steps: item.steps,
+          match: item.availableIngredients,
+          aiReason: item.reason,
+          imageUrl: "",
+        },
+        matching: item.availableIngredients,
+        missing: item.missingIngredients,
+        optionalMissing: [],
+        urgentItems: [],
+        feasible: item.missingIngredients.length === 0,
+      }));
+      displayedRecipes = ranked;
       const html = ranked.map(renderRecipeCard).join("");
       $("#home-recipes").innerHTML = html;
       $("#all-recipes").innerHTML = html;
-      status.textContent = "AI 후보 순위 보정 완료";
-      showToast("소비기한과 보유 재료를 반영해 추천 순서를 정했어요.");
-    } catch {
-      status.textContent = "로컬 규칙 기반 추천";
+      const homeHeading = $("#home-recipes").closest(".recipes-panel")?.querySelector(".panel-heading h2");
+      if (homeHeading) homeHeading.textContent = "AI 맞춤 레시피 추천";
+      const homeDescription = $("#home-recipes").closest(".recipes-panel")?.querySelector(".panel-heading p");
+      if (homeDescription) homeDescription.textContent = "냉장고 재료와 소비기한을 분석해 새 레시피를 생성했어요.";
+      $("#recipe-mode-label").textContent = "✦ AI 맞춤 레시피 추천";
+      $("#recipe-result-count").textContent = `추천 메뉴 ${ranked.length}개`;
+      status.textContent = "AI 레시피 생성 완료";
+      showToast("등록 재료와 소비기한, 선택 조건을 반영해 레시피를 만들었어요.");
+    } catch (error) {
+      status.textContent = "AI 추천 실패 · 기존 레시피 추천 가능";
       renderRecipes();
-      showToast("AI 연결이 없어 로컬 규칙 추천을 표시했어요.");
+      showToast(error instanceof Error ? error.message : "AI 연결을 사용할 수 없어 로컬 규칙 추천을 표시했어요.");
     } finally {
       button.disabled = false;
     }
@@ -507,12 +566,12 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
   }
 
   function openRecipe(recipeId) {
-    const result = getRecommendations().find((entry) => entry.recipe.id === recipeId);
+    const result = displayedRecipes.find((entry) => entry.recipe.id === recipeId);
     if (!result) return;
     const { recipe, matching, urgentItems, missing } = result;
     const detail = $("#recipe-detail");
     const uniqueMissing = [...new Set(missing)];
-    detail.innerHTML = `${recipeImage(recipe, 0, true)}<div class="recipe-detail-body"><div class="eyebrow">YOUR FRIDGE RECIPE</div><h2>${escapeHtml(recipe.name)}</h2><p>${escapeHtml(reasonForRecipe(result))}</p><div class="recipe-detail-meta"><span>◷ ${recipe.minutes}분</span><span>✳ ${recipe.difficulty === "간단" ? "간단해요" : "보통 난이도"}</span><span>${escapeHtml(recipe.style)}</span></div><section class="recipe-detail-section"><h3>냉장고에서 활용해요</h3><ul>${matching.length ? matching.map((name) => `<li>${escapeHtml(name)}${urgentItems.some((item) => item.name === name) ? " · 소비기한 임박" : ""}</li>`).join("") : "<li>보유 중인 필수 재료가 없어요.</li>"}</ul></section>${uniqueMissing.length ? `<section class="recipe-detail-section"><h3>추가로 필요한 재료</h3><ul>${uniqueMissing.map((name) => `<li>${escapeHtml(name)}</li>`).join("")}</ul><button class="primary-button small recipe-add-shopping" data-add-missing="${escapeHtml(recipe.id)}">부족한 재료 장보기 목록에 추가</button></section>` : "<section class=\"recipe-detail-section\"><h3>추가 구매</h3><p>필수 재료는 모두 보유 중이에요. 기본 양념은 취향에 맞게 사용하세요.</p></section>"}${result.optionalMissing?.length ? `<section class="recipe-detail-section"><h3>있으면 좋은 재료</h3><ul>${result.optionalMissing.map((name) => `<li>${escapeHtml(name)}</li>`).join("")}</ul><button class="secondary-button small recipe-add-shopping" data-add-optional="${escapeHtml(recipe.id)}">선택 재료 장보기 목록에 추가</button></section>` : ""}<section class="recipe-detail-section"><h3>만드는 순서</h3><ol>${recipe.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol></section><p class="ledger-footnote">조리 전 식재료 상태를 확인하고 충분히 익혀 드세요. 조리 순서는 취향에 따라 조절할 수 있어요.</p></div>`;
+    detail.innerHTML = `${recipeImage(recipe, 0, true)}<div class="recipe-detail-body"><div class="eyebrow">${recipe.source === "ai" ? "AI 맞춤 레시피" : "앱 내부 레시피"}</div><h2>${escapeHtml(recipe.name)}</h2><p>${escapeHtml(reasonForRecipe(result))}</p><div class="recipe-detail-meta"><span>◷ ${recipe.minutes}분</span><span>✳ ${recipe.difficulty === "간단" ? "간단해요" : "보통 난이도"}</span><span>${escapeHtml(recipe.style)}</span></div><section class="recipe-detail-section"><h3>냉장고에서 활용해요</h3><ul>${matching.length ? matching.map((name) => `<li>${escapeHtml(name)}${urgentItems.some((item) => item.name === name) ? " · 소비기한 임박" : ""}</li>`).join("") : "<li>보유 중인 필수 재료가 없어요.</li>"}</ul></section>${uniqueMissing.length ? `<section class="recipe-detail-section"><h3>추가로 필요한 재료</h3><ul>${uniqueMissing.map((name) => `<li>${escapeHtml(name)}</li>`).join("")}</ul><button class="primary-button small recipe-add-shopping" data-add-missing="${escapeHtml(recipe.id)}">부족한 재료 장보기 목록에 추가</button></section>` : "<section class=\"recipe-detail-section\"><h3>추가 구매</h3><p>필수 재료는 모두 보유 중이에요. 기본 양념은 취향에 맞게 사용하세요.</p></section>"}${result.optionalMissing?.length ? `<section class="recipe-detail-section"><h3>있으면 좋은 재료</h3><ul>${result.optionalMissing.map((name) => `<li>${escapeHtml(name)}</li>`).join("")}</ul><button class="secondary-button small recipe-add-shopping" data-add-optional="${escapeHtml(recipe.id)}">선택 재료 장보기 목록에 추가</button></section>` : ""}<section class="recipe-detail-section"><h3>만드는 순서</h3><ol>${recipe.steps.map(step => `<li>${escapeHtml(step)}</li>`).join("")}</ol></section><p class="ledger-footnote">조리 전 식재료 상태를 확인하고 충분히 익혀 드세요. 조리 순서는 취향에 따라 조절할 수 있어요.</p></div>`;
     $("#recipe-modal").showModal();
   }
 
@@ -594,17 +653,24 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
       if (waste) openWasteModal(waste.dataset.waste);
       const recipe = event.target.closest("[data-recipe]");
       if (recipe) openRecipe(recipe.dataset.recipe);
+      const recipeModeButton = event.target.closest("[data-recipe-mode]");
+      if (recipeModeButton) {
+        if (recipeModeButton.dataset.recipeMode === "ai") requestAiRecipes();
+        else {
+          recipeMode = "local";
+          renderRecipes();
+          showToast("앱 내부 레시피에서 재료가 잘 맞는 순으로 추천했어요.");
+        }
+      }
       const missing = event.target.closest("[data-add-missing]");
       if (missing) {
-        const recipeData = catalog.find((item) => item.id === missing.dataset.addMissing);
-        const result = getRecommendations().find((item) => item.recipe.id === recipeData?.id);
+        const result = displayedRecipes.find((item) => item.recipe.id === missing.dataset.addMissing);
         (result?.missing || []).forEach((name) => addShoppingItem(name));
         if (!$("#shopping-modal").open) $("#recipe-modal").close();
       }
       const addOptional = event.target.closest("[data-add-optional]");
       if (addOptional) {
-        const recipeData = catalog.find((item) => item.id === addOptional.dataset.addOptional);
-        const result = getRecommendations().find((item) => item.recipe.id === recipeData?.id);
+        const result = displayedRecipes.find((item) => item.recipe.id === addOptional.dataset.addOptional);
         (result?.optionalMissing || []).forEach((name) => addShoppingItem(name));
         if (!$("#shopping-modal").open) $("#recipe-modal").close();
       }
@@ -613,16 +679,18 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
         state.shopping = state.shopping.filter((item) => item.id !== deleteShopping.dataset.shoppingDelete);
         persist(); renderShopping(); renderLedger(); showToast("장보기 목록에서 삭제했어요.");
       }
-      const image = event.target.closest(".recipe-visual img");
-      if (image) image.addEventListener("error", () => {
-        const fallback = document.createElement("span");
-        fallback.className = "recipe-illustration";
-        fallback.setAttribute("role", "img");
-        fallback.setAttribute("aria-label", image.alt);
-        fallback.textContent = "🍽️";
-        image.replaceWith(fallback);
-      }, { once: true });
     });
+
+    document.addEventListener("error", (event) => {
+      const image = event.target.closest?.(".recipe-visual img");
+      if (!image) return;
+      const fallback = document.createElement("span");
+      fallback.className = "recipe-illustration";
+      fallback.setAttribute("role", "img");
+      fallback.setAttribute("aria-label", image.alt);
+      fallback.textContent = "🍽️";
+      image.replaceWith(fallback);
+    }, true);
 
     $("#add-ingredient-button").addEventListener("click", () => openIngredientModal());
     document.addEventListener("click", (event) => {
@@ -721,9 +789,19 @@ import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDupl
       state.settings[group.dataset.setting] = choice.dataset.value;
       $$(".choice", group).forEach((button) => button.classList.toggle("active", button === choice));
       persist();
-      renderRecipes();
+      if (recipeMode === "local") renderRecipes();
+      else showToast("조건이 저장됐어요. AI 추천은 버튼을 눌렀을 때 다시 생성됩니다.");
     });
-    $("#generate-recipes").addEventListener("click", requestAiOrder);
+    document.addEventListener("click", (event) => {
+      const modeButton = event.target.closest("[data-recipe-mode]");
+      if (!modeButton) return;
+      if (modeButton.dataset.recipeMode === "ai") requestAiRecipes();
+      else {
+        recipeMode = "local";
+        renderRecipes();
+        showToast("앱 내부 레시피에서 재료가 잘 맞는 순으로 추천했어요.");
+      }
+    });
 
     $("#shopping-form").addEventListener("submit", (event) => {
       event.preventDefault();

@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
-import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, scoreRecipe, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
+import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, rankCatalogRecipes, scoreRecipe, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
 
 const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
 const css = await readFile(new URL("./styles.css", import.meta.url), "utf8");
 const js = await readFile(new URL("./app.js", import.meta.url), "utf8");
 const server = await readFile(new URL("./server.mjs", import.meta.url), "utf8");
+const pythonServer = await readFile(new URL("./server.py", import.meta.url), "utf8");
+const renderConfig = await readFile(new URL("./render.yaml", import.meta.url), "utf8");
 
 test("dashboard and core app views have matching targets", () => {
   for (const page of ["home", "fridge", "recipes", "ledger"]) {
@@ -32,11 +34,10 @@ test("DOM IDs are unique and statically referenced IDs exist", () => {
 });
 
 test("AI key is only read by the server", () => {
-  assert.ok(server.includes("process.env.OPENAI_API_KEY"));
-  assert.ok(server.includes('app.post("/api/recommend"'));
+  assert.ok(pythonServer.includes('os.getenv("OPENAI_API_KEY")'));
   assert.ok(!js.includes("OPENAI_API_KEY"));
   assert.ok(js.includes('fetch("/api/recommend"'));
-  assert.match(server, /actuallyFeasible/);
+  assert.match(pythonServer, /AsyncOpenAI/);
 });
 
 test("recipe recommendations account for expiry, availability, and real inventory", () => {
@@ -139,7 +140,74 @@ test("single recipe scoring preserves a visible non-matching candidate", () => {
 });
 
 test("server validates recommendation settings and candidate inventory", () => {
-  assert.match(server, /Invalid recipe settings/);
-  assert.match(server, /candidate\.ingredients\.every/);
-  assert.match(server, /AbortController/);
+  assert.match(pythonServer, /@app\.post\("\/api\/recommend"/);
+  assert.match(pythonServer, /RateLimitError/);
+  assert.match(pythonServer, /APIConnectionError/);
+  assert.match(pythonServer, /text_format=Recommendation/);
+});
+
+test("Python API returns structured recipe data and handles missing key", () => {
+  assert.match(pythonServer, /"api_key_missing"/);
+  for (const field of ["name:", "reason:", "availableIngredients:", "missingIngredients:", "minutes:", "steps:"]) {
+    assert.ok(pythonServer.includes(field), `Missing structured AI response field ${field}`);
+  }
+  assert.match(pythonServer, /"openai_rate_limit"/);
+  assert.match(pythonServer, /"openai_connection_failed"/);
+});
+
+test("Python server serves the existing frontend files", () => {
+  assert.match(pythonServer, /FileResponse\(ROOT \/ "index\.html"\)/);
+  assert.match(pythonServer, /@app\.get\("\//);
+  assert.match(renderConfig, /runtime: python/);
+});
+
+test("internal catalog ranking puts fully available and expiring recipes first without AI", () => {
+  const catalog = [
+    { id: "match", ingredients: ["두부", "달걀"], optional: [], minutes: 10 },
+    { id: "partial", ingredients: ["두부", "양파", "대파"], optional: [], minutes: 10 },
+    { id: "expired", ingredients: ["우유"], optional: [], minutes: 5 },
+  ];
+  const ranked = rankCatalogRecipes(catalog, [
+    { name: "두부", expiryDate: "2026-12-06" },
+    { name: "달걀", expiryDate: "2026-12-25" },
+    { name: "우유", expiryDate: "2026-12-04" },
+  ], "2026-12-05");
+  assert.deepEqual(ranked.map(({ recipe }) => recipe.id), ["match", "partial"]);
+  assert.equal(ranked[0].feasible, true);
+  assert.equal(ranked[0].matchRatio, 1);
+  assert.deepEqual(ranked[1].missing, ["양파", "대파"]);
+  assert.equal(ranked[0].urgentItems[0].name, "두부");
+});
+
+test("internal catalog ranking applies the selected recipe settings including 30 minutes", () => {
+  const catalog = [
+    { id: "korean-quick", style: "한식", minutes: 25, difficulty: "간단", diet: "일반식", ingredients: ["두부"], optional: [] },
+    { id: "western-quick", style: "양식", minutes: 15, difficulty: "간단", diet: "일반식", ingredients: ["두부"], optional: [] },
+    { id: "korean-long", style: "한식", minutes: 35, difficulty: "간단", diet: "일반식", ingredients: ["두부"], optional: [] },
+    { id: "korean-hard", style: "한식", minutes: 20, difficulty: "일반", diet: "일반식", ingredients: ["두부"], optional: [] },
+  ];
+  const settings = { style: "한식", time: "30", diet: "일반식", difficulty: "간단" };
+  const ranked = rankCatalogRecipes(catalog, [{ name: "두부", expiryDate: "2026-12-10" }], "2026-12-05", 20, settings);
+  assert.deepEqual(ranked.map(({ recipe }) => recipe.id), ["korean-quick"]);
+});
+
+test("recipe modes make API invocation opt-in and expose distinct controls", () => {
+  assert.match(html, /data-recipe-mode="ai"/);
+  assert.match(html, /data-recipe-mode="local"/);
+  assert.match(js, /if \(recipeModeButton\.dataset\.recipeMode === "ai"\) requestAiRecipes\(\)/);
+  assert.match(js, /rankCatalogRecipes\(catalog, state\.ingredients, localDate\(today\), 20, state\.settings\)/);
+  assert.match(js, /API 호출 없음/);
+});
+
+test("AI API preserves a selected 30-minute limit", () => {
+  assert.match(pythonServer, /Literal\["any", "10", "20", "30"\]/);
+  assert.match(pythonServer, /recipe\.minutes > int\(settings\["time"\]\)/);
+  assert.doesNotMatch(pythonServer, /normalize_unrestricted_time/);
+  assert.match(pythonServer, /recipe\.diet != settings\["diet"\]/);
+  assert.match(pythonServer, /def normalize_ingredient_name/);
+});
+
+test("internal recipe catalog contains at least 20 entries", () => {
+  const catalog = js.match(/const catalog = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
+  assert.ok([...catalog.matchAll(/\{ id: /g)].length >= 20);
 });
