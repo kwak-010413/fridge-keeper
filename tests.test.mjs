@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { bindRecipeModeActions } from "./recipe-actions.mjs";
 import { calculateRecommendations, expenseRatioLabel, getUsableInventory, isDuplicateIngredient, isValidDate, migrateState, normalizeIngredientName, rankCatalogRecipes, scoreRecipe, sumPurchasesByMonth, sumWasteByMonth, upcomingIngredients } from "./domain.mjs";
 
 const html = await readFile(new URL("./index.html", import.meta.url), "utf8");
@@ -9,6 +10,7 @@ const js = await readFile(new URL("./app.js", import.meta.url), "utf8");
 const server = await readFile(new URL("./server.mjs", import.meta.url), "utf8");
 const pythonServer = await readFile(new URL("./server.py", import.meta.url), "utf8");
 const renderConfig = await readFile(new URL("./render.yaml", import.meta.url), "utf8");
+const recipeActions = await readFile(new URL("./recipe-actions.mjs", import.meta.url), "utf8");
 
 test("dashboard and core app views have matching targets", () => {
   for (const page of ["home", "fridge", "recipes", "ledger"]) {
@@ -194,9 +196,67 @@ test("internal catalog ranking applies the selected recipe settings including 30
 test("recipe modes make API invocation opt-in and expose distinct controls", () => {
   assert.match(html, /data-recipe-mode="ai"/);
   assert.match(html, /data-recipe-mode="local"/);
-  assert.match(js, /if \(recipeModeButton\.dataset\.recipeMode === "ai"\) requestAiRecipes\(\)/);
-  assert.match(js, /rankCatalogRecipes\(catalog, state\.ingredients, localDate\(today\), 20, state\.settings\)/);
+  assert.match(js, /onAi: requestAiRecipes/);
+  assert.match(js, /rankCatalogRecipes\(catalog, state\.ingredients, localDate\(today\), 20\)/);
   assert.match(js, /API 호출 없음/);
+  assert.match(html, /우리 집 냉장고 레시피/);
+  assert.match(js, /bindRecipeModeActions\(document/);
+  assert.match(recipeActions, /document\.addEventListener\("click"/);
+});
+
+test("a user click invokes only its selected recipe mode and ignores disabled buttons", () => {
+  const listeners = [];
+  const calls = [];
+  bindRecipeModeActions({ addEventListener: (name, callback) => listeners.push(callback) }, {
+    onAi: () => calls.push("ai"),
+    onLocal: () => calls.push("local"),
+  });
+  assert.equal(listeners.length, 1);
+  const click = (recipeMode, disabled = false) => listeners[0]({
+    target: { closest: () => ({ dataset: { recipeMode }, disabled }) },
+  });
+  click("ai");
+  click("local");
+  click("ai", true);
+  assert.deepEqual(calls, ["ai", "local"]);
+});
+
+test("AI and local recommendations share a stable card contract and respect stale requests", () => {
+  assert.match(js, /function mapAiRecipe\(item, index\)/);
+  assert.match(js, /matchRatio: recipe\.ingredients\.length \? matching\.length \/ recipe\.ingredients\.length : 0/);
+  assert.match(js, /urgentItems: matchingIngredients\.filter/);
+  assert.match(js, /requestId !== recipeRequestId \|\| recipeMode !== "ai"/);
+  assert.match(js, /recipeRequestId \+= 1/);
+  assert.match(js, /setRecipeMode\("ai"\)/);
+  assert.match(js, /AI 레시피 추천에 실패했어요/);
+  assert.doesNotMatch(js, /renderRecipes\(\);\s*showToast\(error instanceof Error/);
+});
+
+test("catalog ranking excludes inventory with missing expiry and deduplicates ingredient aliases", () => {
+  const catalog = [
+    { id: "egg-aliases", ingredients: ["계란", "달걀"], optional: [], minutes: 5 },
+    { id: "expired-or-unknown", ingredients: ["우유"], optional: [], minutes: 5 },
+  ];
+  const ranked = rankCatalogRecipes(catalog, [
+    { name: "달걀", expiryDate: "2026-12-10" },
+    { name: "우유" },
+  ], "2026-12-05");
+  assert.equal(ranked.length, 1);
+  assert.deepEqual(ranked[0].matching, ["계란"]);
+  assert.equal(ranked[0].matchRatio, 1);
+});
+
+test("all catalog entries have unique IDs and required ingredients are not described as optional", () => {
+  const catalog = js.match(/const catalog = \[([\s\S]*?)\n  \];/)?.[1] ?? "";
+  const ids = [...catalog.matchAll(/\{ id: "([^"]+)"/g)].map((match) => match[1]);
+  assert.ok(ids.length >= 20);
+  assert.equal(new Set(ids).size, ids.length);
+  const pasta = catalog.match(/\{ id: "spinach-mushroom",[^\n]+/)[0];
+  assert.match(pasta, /ingredients: \[[^\]]*"파스타면"/);
+  assert.doesNotMatch(pasta, /optional: \[[^\]]*"파스타면"/);
+  const yogurt = catalog.match(/\{ id: "banana-yogurt-bowl",[^\n]+/)[0];
+  assert.match(yogurt, /ingredients: \[[^\]]*"플레인 요거트"/);
+  assert.doesNotMatch(yogurt, /optional: \[[^\]]*"플레인 요거트"/);
 });
 
 test("AI API preserves a selected 30-minute limit", () => {

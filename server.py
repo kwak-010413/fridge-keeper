@@ -1,5 +1,5 @@
 import os
-from datetime import date
+from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
 
@@ -23,6 +23,16 @@ def normalize_ingredient_name(name: str) -> str:
     if normalized in {"대파", "파"}:
         return "대파"
     return normalized
+
+
+def days_until_expiry(expiry_text: str, today: date) -> int:
+    try:
+        parsed_expiry = date.fromisoformat(expiry_text)
+    except (TypeError, ValueError):
+        return -1
+    if parsed_expiry.isoformat() != expiry_text:
+        return -1
+    return (parsed_expiry - today).days
 
 
 class Ingredient(BaseModel):
@@ -88,23 +98,27 @@ async def static_asset(asset_path: str):
 @app.post("/api/recommend", response_model=Recommendation)
 async def recommend(payload: RecommendRequest):
     api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise HTTPException(status_code=503, detail={"error": "api_key_missing"})
     if not payload.ingredients:
         raise HTTPException(status_code=400, detail={"error": "ingredients_required"})
 
-    client = AsyncOpenAI(api_key=api_key, timeout=25.0, max_retries=1)
     inventory = [item.model_dump() for item in payload.ingredients]
+    today = date.today()
+    for item in inventory:
+        expiry_text = item.get("expiry", "")
+        item["daysUntilExpiry"] = days_until_expiry(expiry_text, today)
+    usable_inventory = [item for item in inventory if item["daysUntilExpiry"] >= 0]
+    if not usable_inventory:
+        raise HTTPException(status_code=400, detail={"error": "no_usable_ingredients"})
+    if not api_key:
+        raise HTTPException(status_code=503, detail={"error": "api_key_missing"})
+
+    client = AsyncOpenAI(api_key=api_key, timeout=25.0, max_retries=1)
     candidates = [item.model_dump() for item in payload.candidates]
     settings = payload.settings.model_dump()
     today = date.today()
     expiring = [
         item for item in inventory
-        if isinstance(item.get("daysUntilExpiry"), int) and 0 <= item["daysUntilExpiry"] <= 7
-    ]
-    usable_inventory = [
-        item for item in inventory
-        if not (isinstance(item.get("daysUntilExpiry"), int) and item["daysUntilExpiry"] < 0)
+        if 0 <= item["daysUntilExpiry"] <= 7
     ]
     available_names = {
         normalize_ingredient_name(item["name"]): str(item["name"]).strip()
@@ -114,7 +128,8 @@ async def recommend(payload: RecommendRequest):
         "당신은 냉장고 재료 기반 레시피 추천 도우미입니다. 한국어로 답하세요. "
         "유통기한이 임박한 재료가 있으면 우선 활용하세요. daysUntilExpiry가 음수인 재료는 사용 가능한 재료에서 제외하세요. "
         "응답의 availableIngredients는 제공된 사용 가능 재료명에서만 선택하고, missingIngredients는 현재 재고에 없는 재료만 넣으세요. "
-        "기존 후보는 참고자료일 뿐이며 새로운 레시피를 생성해도 됩니다. "
+        "기존 후보는 참고자료이며 이를 그대로 복제하지 말고 창의적인 새 레시피를 만들어도 됩니다. "
+        "각 필수 재료는 availableIngredients와 missingIngredients 중 한 곳에 반드시 포함하세요. "
         "음식 종류·조리 시간·식단 목표·난이도를 지키고, 조리 시간은 선택 제한을 초과하지 마세요. "
         "요리 종류가 자유식이면 특정 국가 요리에 제한을 두지 마세요. "
         "응답의 diet 값은 요청한 식단 목표와 정확히 같아야 합니다. "
@@ -150,8 +165,14 @@ async def recommend(payload: RecommendRequest):
             if recipe.difficulty != settings["difficulty"]:
                 raise HTTPException(status_code=502, detail={"error": "ai_recipe_mismatches_difficulty"})
             recipe.difficulty = settings["difficulty"]
-            actual_available = [available_names[normalize_ingredient_name(name)] for name in recipe.availableIngredients if normalize_ingredient_name(name) in available_names]
+            claimed_available = {normalize_ingredient_name(name) for name in recipe.availableIngredients}
+            claimed_missing = {normalize_ingredient_name(name) for name in recipe.missingIngredients}
+            if claimed_available & claimed_missing:
+                raise HTTPException(status_code=502, detail={"error": "ai_recipe_has_conflicting_ingredients"})
+            actual_available = [available_names[key] for key in claimed_available if key in available_names]
             actual_missing = [name for name in recipe.missingIngredients if normalize_ingredient_name(name) not in available_names]
+            if not actual_available:
+                raise HTTPException(status_code=502, detail={"error": "ai_recipe_has_no_available_ingredients"})
             recipe.availableIngredients = list(dict.fromkeys(actual_available))
             recipe.missingIngredients = list(dict.fromkeys(actual_missing))
         return parsed

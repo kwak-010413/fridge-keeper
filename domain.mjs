@@ -33,7 +33,7 @@ export function getUsableInventory(ingredients, today) {
   for (const item of ingredients) {
     const key = normalizeIngredientName(item.name);
     const days = daysUntilExpiry(item.expiryDate, today);
-    if (!key || days < 0) continue;
+    if (!key || !Number.isFinite(days) || days < 0) continue;
     const lots = lotsByName.get(key) ?? [];
     lots.push({ ...item, daysUntilExpiry: days });
     lotsByName.set(key, lots);
@@ -62,7 +62,9 @@ export function calculateRecommendations(catalog, ingredients, settings, today) 
       const matching = recipe.ingredients.filter((name) => inventoryByName.has(normalizeIngredientName(name)));
       const missing = recipe.ingredients.filter((name) => !inventoryByName.has(normalizeIngredientName(name)));
       const optionalMissing = (recipe.optional ?? []).filter((name) => !inventoryByName.has(normalizeIngredientName(name)));
-      const matchingInventory = matching.map((name) => inventoryByName.get(normalizeIngredientName(name)));
+      const matchingInventory = [...new Map(matching
+        .map((name) => inventoryByName.get(normalizeIngredientName(name)))
+        .map((item) => [normalizeIngredientName(item.name), item])).values()];
       const urgentItems = matchingInventory.filter((item) => item.daysUntilExpiry <= 7)
         .sort((left, right) => left.daysUntilExpiry - right.daysUntilExpiry);
       const score = urgentItems.length * 100 + matching.length * 10 - missing.length * 15;
@@ -92,17 +94,28 @@ export function rankCatalogRecipes(catalog, ingredients, today, limit = 20, sett
     .filter((recipe) => !settings || recipe.diet === settings.diet || (recipe.additionalDiets ?? []).includes(settings.diet))
     .filter((recipe) => !settings || recipe.difficulty === settings.difficulty)
     .map((recipe) => {
-      const matching = recipe.ingredients.filter((name) => inventoryByName.has(normalizeIngredientName(name)));
-      const missing = recipe.ingredients.filter((name) => !inventoryByName.has(normalizeIngredientName(name)));
-      const matchingInventory = matching.map((name) => inventoryByName.get(normalizeIngredientName(name)));
+      const required = [...new Set(recipe.ingredients.map(normalizeIngredientName))];
+      const matching = recipe.ingredients
+        .filter((name, index, values) => values.findIndex((value) => normalizeIngredientName(value) === normalizeIngredientName(name)) === index)
+        .filter((name) => inventoryByName.has(normalizeIngredientName(name)))
+        .map((name) => inventoryByName.get(normalizeIngredientName(name)).name);
+      const missing = required
+        .filter((name) => !inventoryByName.has(name))
+        .map((name) => recipe.ingredients.find((ingredient) => normalizeIngredientName(ingredient) === name));
+      const optionalMissing = (recipe.optional ?? [])
+        .filter((name, index, values) => values.findIndex((value) => normalizeIngredientName(value) === normalizeIngredientName(name)) === index)
+        .filter((name) => !inventoryByName.has(normalizeIngredientName(name)));
+      const matchingInventory = [...new Map(matching
+        .map((name) => inventoryByName.get(normalizeIngredientName(name)))
+        .map((item) => [normalizeIngredientName(item.name), item])).values()];
       const urgentItems = matchingInventory.filter((item) => item.daysUntilExpiry <= 7)
         .sort((left, right) => left.daysUntilExpiry - right.daysUntilExpiry);
-      const matchRatio = recipe.ingredients.length ? matching.length / recipe.ingredients.length : 0;
+      const matchRatio = required.length ? matching.length / required.length : 0;
       return {
         recipe,
         matching,
         missing,
-        optionalMissing: (recipe.optional ?? []).filter((name) => !inventoryByName.has(normalizeIngredientName(name))),
+        optionalMissing,
         urgentItems,
         feasible: missing.length === 0,
         matchRatio,
