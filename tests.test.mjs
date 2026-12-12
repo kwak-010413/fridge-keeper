@@ -157,6 +157,19 @@ test("Python API returns structured recipe data and handles missing key", () => 
   assert.match(pythonServer, /"openai_connection_failed"/);
 });
 
+test("photo ingredient analysis uses a real server vision API and manual expiry confirmation", () => {
+  assert.match(pythonServer, /@app\.post\("\/api\/analyze-ingredients"/);
+  assert.match(pythonServer, /OPENAI_VISION_MODEL/);
+  assert.match(pythonServer, /input_image/);
+  assert.match(pythonServer, /image_too_large_or_empty/);
+  assert.match(pythonServer, /uncertain: bool/);
+  assert.match(js, /fetch\("\/api\/analyze-ingredients"/);
+  assert.match(js, /data-photo-field="expiryDate" type="date" value=""/);
+  assert.match(js, /function registerAnalyzedIngredients/);
+  assert.match(html, /id="photo-ingredient-button"/);
+  assert.match(html, /capture="environment"/);
+});
+
 test("Python server serves the existing frontend files", () => {
   assert.match(pythonServer, /FileResponse\(ROOT \/ "index\.html"\)/);
   assert.match(pythonServer, /@app\.get\("\//);

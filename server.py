@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, RateLimitError
 from pydantic import BaseModel, Field
@@ -82,6 +82,19 @@ class Recommendation(BaseModel):
     recipes: list[Recipe] = Field(min_length=1, max_length=3)
 
 
+class RecognizedIngredient(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+    category: Literal["채소", "과일", "육류", "해산물", "유제품", "가공식품", "기타"]
+    quantity: str = Field(default="", max_length=100)
+    storage: Literal["냉장", "냉동", "실온"]
+    confidence: float = Field(ge=0, le=1)
+    uncertain: bool = False
+
+
+class IngredientAnalysis(BaseModel):
+    ingredients: list[RecognizedIngredient] = Field(max_length=30)
+
+
 @app.get("/")
 async def index():
     return FileResponse(ROOT / "index.html")
@@ -93,6 +106,66 @@ async def static_asset(asset_path: str):
     if target.parent != ROOT or not target.is_file() or target.suffix not in {".js", ".mjs", ".css", ".png", ".jpg", ".svg", ".ico"}:
         raise HTTPException(status_code=404, detail="Not found")
     return FileResponse(target)
+
+
+@app.post("/api/analyze-ingredients", response_model=IngredientAnalysis)
+async def analyze_ingredients(image: UploadFile = File(...)):
+    api_key = os.getenv("OPENAI_API_KEY")
+    if not api_key:
+        raise HTTPException(status_code=503, detail={"error": "api_key_missing"})
+    if image.content_type not in {"image/jpeg", "image/png", "image/webp"}:
+        raise HTTPException(status_code=415, detail={"error": "unsupported_image_type"})
+
+    image_bytes = await image.read(8 * 1024 * 1024 + 1)
+    if not image_bytes or len(image_bytes) > 8 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail={"error": "image_too_large_or_empty"})
+    valid_signature = (
+        (image.content_type == "image/jpeg" and image_bytes.startswith(b"\xff\xd8\xff"))
+        or (image.content_type == "image/png" and image_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+        or (image.content_type == "image/webp" and image_bytes.startswith(b"RIFF") and image_bytes[8:12] == b"WEBP")
+    )
+    if not valid_signature:
+        raise HTTPException(status_code=415, detail={"error": "invalid_image_content"})
+
+    import base64
+
+    client = AsyncOpenAI(api_key=api_key, timeout=45.0, max_retries=1)
+    encoded_image = base64.b64encode(image_bytes).decode("ascii")
+    try:
+        response = await client.responses.parse(
+            model=os.getenv("OPENAI_VISION_MODEL", os.getenv("OPENAI_MODEL", "gpt-4.1-mini")),
+            instructions=(
+                "사진에서 실제 식재료 각각을 구분해 한국어로 식별하세요. 포장 식품의 이름도 가능한 범위에서 읽으세요. "
+                "수량을 시각적으로 확실히 셀 수 없거나 단위가 모호하면 quantity는 빈 문자열로 두세요. "
+                "소비기한/유통기한은 이미지에 보이더라도 추출하지 마세요. 사진만으로 날짜를 추정하지 마세요. "
+                "확신이 낮거나 식재료 정체가 불분명하면 uncertain을 true로 표시하고 confidence를 낮게 설정하세요. "
+                "중복된 같은 품목은 보이는 수량을 확실히 셀 수 있을 때만 합산하세요. 보관 위치는 일반적인 권장 위치이며 안전 보증이 아닙니다."
+            ),
+            input=[{
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": "이 사진의 식재료를 항목별로 분석해 주세요."},
+                    {"type": "input_image", "image_url": f"data:{image.content_type};base64,{encoded_image}"},
+                ],
+            }],
+            text_format=IngredientAnalysis,
+        )
+        parsed = response.output_parsed
+        if parsed is None:
+            raise HTTPException(status_code=502, detail={"error": "invalid_ai_response"})
+        return parsed
+    except RateLimitError as error:
+        raise HTTPException(status_code=429, detail={"error": "openai_rate_limit"}) from error
+    except (APITimeoutError, APIConnectionError) as error:
+        raise HTTPException(status_code=504, detail={"error": "openai_connection_failed"}) from error
+    except APIStatusError as error:
+        code = "openai_authentication" if error.status_code == 401 else "openai_api_error"
+        status_code = 401 if error.status_code == 401 else 502
+        raise HTTPException(status_code=status_code, detail={"error": code}) from error
+    except HTTPException:
+        raise
+    except Exception as error:
+        raise HTTPException(status_code=502, detail={"error": "openai_invalid_response"}) from error
 
 
 @app.post("/api/recommend", response_model=Recommendation)

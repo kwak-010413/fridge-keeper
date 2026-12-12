@@ -83,6 +83,9 @@ import { bindRecipeModeActions } from "./recipe-actions.mjs";
   let displayedRecipes = [];
   let recipeRequestId = 0;
   let toastTimer;
+  let ingredientPhoto = null;
+  let ingredientPhotoUrl = "";
+  let analyzedIngredients = [];
   const catalog = [
       { id: "spinach-egg-bowl", name: "시금치 달걀 덮밥", emoji: "🍳", tint: "#e8f0df", imageUrl: "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?auto=format&fit=crop&w=900&q=80", style: "한식", minutes: 15, difficulty: "간단", diet: "고단백식", ingredients: ["시금치", "달걀"], optional: ["밥", "간장", "참기름"], steps: ["시금치는 깨끗하게 씻어 먹기 좋은 크기로 잘라요.", "팬에 기름을 두르고 시금치를 숨이 살짝 죽을 때까지 볶아요.", "달걀을 풀어 넣고 부드럽게 익힌 뒤 간장으로 간해요.", "따뜻한 밥 위에 올리고 참기름을 둘러 마무리해요."], match: ["시금치", "달걀"] },
       { id: "mushroom-dubu", name: "버섯 두부 볶음", emoji: "🍲", tint: "#e9efe2", imageUrl: "https://images.unsplash.com/photo-1547592180-85f173990554?auto=format&fit=crop&w=900&q=80", style: "한식", minutes: 20, difficulty: "간단", diet: "다이어트식", ingredients: ["양송이버섯", "두부"], optional: ["대파", "간장", "다진 마늘"], steps: ["양송이버섯은 편으로 썰고 두부는 한입 크기로 잘라 물기를 빼요.", "팬에 두부를 노릇하게 굽고 잠시 덜어 둬요.", "같은 팬에 버섯을 볶다가 두부를 다시 넣어요.", "간장과 다진 마늘을 더해 가볍게 볶아 내요."], match: ["양송이버섯", "두부"] },
@@ -609,6 +612,139 @@ import { bindRecipeModeActions } from "./recipe-actions.mjs";
     $("#ingredient-modal").showModal();
   }
 
+  function openPhotoAnalysis() {
+    ingredientPhoto = null;
+    analyzedIngredients = [];
+    $("#ingredient-photo").value = "";
+    $("#photo-preview-wrap").classList.add("hidden");
+    $("#photo-upload-panel").classList.remove("hidden");
+    $("#photo-loading").classList.add("hidden");
+    $("#photo-results").classList.add("hidden");
+    $("#photo-analysis-error").classList.add("hidden");
+    $("#photo-analysis-modal").showModal();
+  }
+
+  function renderPhotoResults() {
+    const categories = ["채소", "과일", "육류", "해산물", "유제품", "가공식품", "기타"];
+    const storageOptions = ["냉장", "냉동", "실온"];
+    $("#photo-ingredient-list").innerHTML = analyzedIngredients.map((item, index) => `
+      <article class="photo-ingredient-row" data-photo-item="${index}">
+        <img src="${escapeHtml(ingredientPhotoUrl)}" alt="분석한 식재료 사진">
+        <div class="photo-ingredient-fields">
+          ${item.uncertain || item.confidence < 0.65 ? '<p class="photo-uncertain">식재료 확인이 필요해요</p>' : ""}
+          <label>이름<input data-photo-field="name" value="${escapeHtml(item.name)}" maxlength="50" required></label>
+          <div class="photo-field-pair"><label>종류<select data-photo-field="category">${categories.map((category) => `<option${category === item.category ? " selected" : ""}>${category}</option>`).join("")}</select></label>
+          <label>수량<input data-photo-field="quantity" value="${escapeHtml(item.quantity || "")}" maxlength="40" placeholder="직접 입력"></label></div>
+          <div class="photo-field-pair"><label>보관 위치<select data-photo-field="storage">${storageOptions.map((storage) => `<option${storage === item.storage ? " selected" : ""}>${storage}</option>`).join("")}</select></label>
+          <label>소비기한<input data-photo-field="expiryDate" type="date" value="" required></label></div>
+          <small>사진만으로 확인되지 않은 소비기한은 직접 입력해 주세요.</small>
+        </div>
+        <button type="button" class="photo-remove-button" data-photo-remove="${index}" aria-label="${escapeHtml(item.name)} 삭제">삭제</button>
+      </article>`).join("");
+    $("#photo-results").classList.remove("hidden");
+  }
+
+  async function analyzeIngredientPhoto() {
+    if (!ingredientPhoto) return;
+    const button = $("#photo-analyze-button");
+    button.disabled = true;
+    $("#photo-analysis-error").classList.add("hidden");
+    $("#photo-upload-panel").classList.add("hidden");
+    $("#photo-loading").classList.remove("hidden");
+    try {
+      const formData = new FormData();
+      formData.append("image", ingredientPhoto);
+      const response = await fetch("/api/analyze-ingredients", { method: "POST", body: formData });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const messages = {
+          api_key_missing: "AI 이미지 분석 API 키가 서버에 설정되지 않았어요.",
+          unsupported_image_type: "JPG, PNG 또는 WebP 이미지로 다시 선택해 주세요.",
+          image_too_large_or_empty: "이미지가 비어 있거나 8MB를 초과해요.",
+          openai_rate_limit: "AI 요청이 많아요. 잠시 후 다시 시도해 주세요.",
+          openai_connection_failed: "AI 서비스에 연결하지 못했어요. 네트워크를 확인해 주세요.",
+          openai_authentication: "AI API 인증에 실패했어요. 관리자에게 문의해 주세요.",
+        };
+        throw new Error(messages[payload.detail?.error] || "이미지 분석에 실패했어요. 잠시 후 다시 시도해 주세요.");
+      }
+      if (!Array.isArray(payload.ingredients) || payload.ingredients.length === 0) {
+        throw new Error("사진에서 식재료를 찾지 못했어요. 더 가까이에서 다시 촬영해 주세요.");
+      }
+      analyzedIngredients = payload.ingredients;
+      $("#photo-loading").classList.add("hidden");
+      renderPhotoResults();
+    } catch (error) {
+      $("#photo-loading").classList.add("hidden");
+      $("#photo-upload-panel").classList.remove("hidden");
+      const message = $("#photo-analysis-error");
+      message.textContent = error instanceof Error ? error.message : "이미지 분석 중 오류가 발생했어요.";
+      message.classList.remove("hidden");
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  function mergeQuantities(first, second) {
+    const left = String(first || "").trim().match(/^(\d+(?:\.\d+)?)\s*(.*)$/);
+    const right = String(second || "").trim().match(/^(\d+(?:\.\d+)?)\s*(.*)$/);
+    if (!left || !right || left[2] !== right[2] || !left[2]) return null;
+    const total = Number(left[1]) + Number(right[1]);
+    return `${Number.isInteger(total) ? total : total.toFixed(2)}${left[2]}`;
+  }
+
+  function registerAnalyzedIngredients() {
+    const rows = $$("[data-photo-item]");
+    const drafts = rows.map((row) => Object.fromEntries($$('[data-photo-field]', row).map((input) => [input.dataset.photoField, input.value.trim()])));
+    if (!drafts.length) { showToast("등록할 식재료가 없어요."); return; }
+    if (drafts.some((item) => !item.name || !item.quantity || !domain.isValidDate(item.expiryDate))) {
+      showToast("이름·수량·소비기한을 모두 확인해 주세요.");
+      return;
+    }
+    const invalidRange = drafts.some((item) => item.expiryDate < localDate(today));
+    if (invalidRange && !window.confirm("입력한 소비기한이 오늘보다 이전인 재료가 있어요. 그래도 등록할까요?")) return;
+
+    const mergeDecisions = new Map();
+    for (const draft of drafts) {
+      const duplicate = domain.isDuplicateIngredient(state.ingredients, draft);
+      let quantity = draft.quantity;
+      const duplicateKey = duplicate?.id;
+      const merge = duplicate && (mergeDecisions.has(duplicateKey)
+        ? mergeDecisions.get(duplicateKey)
+        : window.confirm(`${duplicate.name} ${duplicate.quantity}이(가) 이미 있어요. 수량을 합산할까요?\n확인을 누르면 같은 단위인 경우 합산하고, 취소를 누르면 별도 구매 로트로 추가합니다.`));
+      if (duplicate && !mergeDecisions.has(duplicateKey)) mergeDecisions.set(duplicateKey, merge);
+      if (duplicate && merge) {
+        const merged = mergeQuantities(duplicate.quantity, quantity);
+        if (merged) {
+          duplicate.quantity = merged;
+          duplicate.expiryDate = draft.expiryDate < duplicate.expiryDate ? draft.expiryDate : duplicate.expiryDate;
+          state.purchases.push({
+            id: `purchase-${makeId()}`,
+            ingredientId: duplicate.id,
+            name: draft.name,
+            category: draft.category,
+            quantity: draft.quantity,
+            purchaseDate: localDate(today),
+            price: 0,
+          });
+          persist();
+          continue;
+        }
+        if (!window.confirm("단위가 같지 않아 자동 합산할 수 없어요. 별도 재고로 추가할까요?")) continue;
+      }
+      const item = {
+        id: makeId(), name: draft.name, category: draft.category, quantity,
+        purchaseDate: localDate(today), expiryDate: draft.expiryDate,
+        storage: draft.storage, price: 0, sample: false,
+      };
+      state.ingredients.push(item);
+      state.purchases.push({ id: `purchase-${item.id}`, ingredientId: item.id, name: item.name, category: item.category, quantity: item.quantity, purchaseDate: item.purchaseDate, price: 0 });
+    }
+    persist();
+    $("#photo-analysis-modal").close();
+    renderAll();
+    showToast("사진에서 확인한 식재료를 냉장고에 등록했어요.");
+  }
+
   function openRecipe(recipeId) {
     const result = displayedRecipes.find((entry) => entry.recipe.id === recipeId);
     if (!result) return;
@@ -728,6 +864,41 @@ import { bindRecipeModeActions } from "./recipe-actions.mjs";
     }, true);
 
     $("#add-ingredient-button").addEventListener("click", () => openIngredientModal());
+    $("#photo-ingredient-button").addEventListener("click", openPhotoAnalysis);
+    $("#ingredient-photo").addEventListener("change", (event) => {
+      const file = event.target.files?.[0];
+      if (!file) return;
+      $("#photo-analysis-error").classList.add("hidden");
+      if (!new Set(["image/jpeg", "image/png", "image/webp"]).has(file.type) || file.size > 8 * 1024 * 1024) {
+        const error = $("#photo-analysis-error");
+        error.textContent = file.size > 8 * 1024 * 1024 ? "이미지는 8MB 이하로 선택해 주세요." : "JPG, PNG 또는 WebP 이미지만 지원해요.";
+        error.classList.remove("hidden");
+        event.target.value = "";
+        return;
+      }
+      ingredientPhoto = file;
+      if (ingredientPhotoUrl) URL.revokeObjectURL(ingredientPhotoUrl);
+      ingredientPhotoUrl = URL.createObjectURL(file);
+      $("#photo-preview").src = ingredientPhotoUrl;
+      $("#photo-preview-wrap").classList.remove("hidden");
+    });
+    $("#photo-analyze-button").addEventListener("click", analyzeIngredientPhoto);
+    $("#photo-back-button").addEventListener("click", () => {
+      $("#photo-results").classList.add("hidden");
+      $("#photo-upload-panel").classList.remove("hidden");
+      analyzedIngredients = [];
+    });
+    $("#photo-register-button").addEventListener("click", registerAnalyzedIngredients);
+    $("#photo-ingredient-list").addEventListener("click", (event) => {
+      const remove = event.target.closest("[data-photo-remove]");
+      if (!remove) return;
+      analyzedIngredients.splice(Number(remove.dataset.photoRemove), 1);
+      renderPhotoResults();
+    });
+    $("#photo-analysis-modal").addEventListener("close", () => {
+      if (ingredientPhotoUrl) URL.revokeObjectURL(ingredientPhotoUrl);
+      ingredientPhotoUrl = "";
+    });
     document.addEventListener("click", (event) => {
       const quick = event.target.closest("[data-quick-ingredient]");
       if (!quick) return;
